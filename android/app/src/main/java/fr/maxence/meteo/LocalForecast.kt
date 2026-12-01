@@ -30,11 +30,15 @@ object LocalForecast {
     )
 
     fun build(lat: Double, lon: Double, place: String): JSONObject {
-        val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=$VARS" +
-            "&models=${MODELS.joinToString(",") { it.first }}&wind_speed_unit=kn&timezone=auto&forecast_days=8"
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 15000; readTimeout = 20000 }
-        val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        conn.disconnect()
+        fun url(models: List<String>) = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=$VARS" +
+            "&models=${models.joinToString(",")}&wind_speed_unit=kn&timezone=auto&forecast_days=8"
+        val json = try {
+            JSONObject(fetch(url(MODELS.map { it.first })))
+        } catch (e: Exception) {
+            // Requête groupée refusée (modèle retiré, serveur capricieux) : un appel par modèle,
+            // pour qu'un modèle en panne n'emporte pas les autres.
+            perModel(::url) ?: throw e
+        }
         val offsetSec = json.optInt("utc_offset_seconds", 0)
         val hourly = json.getJSONObject("hourly")
         val times = hourly.getJSONArray("time")
@@ -124,7 +128,7 @@ object LocalForecast {
         // Fiabilité : accord entre modèles sur la température des 24 prochaines heures.
         val meanSpread = next.take(24).map { it.spread }.average().takeIf { !it.isNaN() } ?: 0.0
         out.put("confidence", (95 - meanSpread * 12).roundToInt().coerceIn(35, 95))
-        out.put("sources", MODELS.size)
+        out.put("sources", MODELS.count { (m, _) -> cols.getValue(m)["temperature_2m"] != null })
 
         out.put("h", JSONArray().apply {
             for (i in 1 until next.size step 2) {
@@ -165,6 +169,41 @@ object LocalForecast {
         out.put("alerts", JSONArray())
         out.put("sessions", JSONArray())
         return out
+    }
+
+    /** Réponses modèle par modèle réunies au format de la requête groupée (séries suffixées _modèle), ou null si aucune. */
+    private fun perModel(url: (List<String>) -> String): JSONObject? {
+        var merged: JSONObject? = null
+        for ((m, _) in MODELS) {
+            val one = runCatching { JSONObject(fetch(url(listOf(m)))) }.getOrNull() ?: continue
+            val h = one.optJSONObject("hourly") ?: continue
+            val base = merged ?: JSONObject().put("utc_offset_seconds", one.optInt("utc_offset_seconds", 0))
+                .put("hourly", JSONObject().put("time", h.getJSONArray("time"))).also { merged = it }
+            val target = base.getJSONObject("hourly")
+            for (name in VARS.split(',')) (h.optJSONArray("${name}_$m") ?: h.optJSONArray(name))?.let { target.put("${name}_$m", it) }
+        }
+        return merged
+    }
+
+    /**
+     * Lit la réponse d'Open-Meteo. En cas d'erreur HTTP, le motif renvoyé par le serveur (« reason »)
+     * est gardé dans l'exception : sans lui, Android ne donne qu'un FileNotFoundException muet.
+     */
+    private fun fetch(url: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 15000; readTimeout = 20000 }
+        try {
+            val code = conn.responseCode
+            if (code >= 400) {
+                val body = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val reason = runCatching { JSONObject(body).optString("reason") }.getOrNull()?.takeIf { it.isNotEmpty() } ?: body.take(200)
+                val msg = "Open-Meteo HTTP $code : $reason"
+                // Serveur saturé ou en panne : passager, on réessaiera. Requête refusée (4xx) : c'est notre URL qui est en cause.
+                throw if (code >= 500 || code == 429) java.io.IOException(msg) else IllegalStateException(msg)
+            }
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     // Plus le code est marquant (orage > neige > pluie > nuages), plus il l'emporte pour la journée.
