@@ -53,9 +53,17 @@ if ! grep -qE "Prévision locale : Paris[^:]* -?[0-9]+(\.[0-9]+)?° " position.t
   vars=$(grep -o 'VARS = "[^"]*"' android/app/src/main/java/fr/maxence/meteo/LocalForecast.kt | cut -d'"' -f2)
   url="https://api.open-meteo.com/v1/forecast?latitude=48.8566&longitude=2.3522&hourly=$vars&models=$models&wind_speed_unit=kn&timezone=auto&forecast_days=8"
   echo "Depuis la CI : $url"
-  curl -s -m 20 -w "\nHTTP %{http_code}\n" "$url" | tail -c 400
+  body=$(curl -s -m 20 -w "\n%{http_code}" "$url")
+  code=$(echo "$body" | tail -n1)
+  echo "$body" | head -n -1 | tail -c 400; echo; echo "HTTP $code"
   for m in ${models//,/ }; do echo "$m : $(curl -s -o /dev/null -m 20 -w '%{http_code}' "${url/models=$models/models=$m}")"; done
-  exit 1
+  # Open-Meteo saturé ou en panne pour tout le monde (5xx, 429, injoignable) : l'appli n'y est pour rien,
+  # on le signale sans bloquer la version. Sinon (requête refusée, ou la CI obtient la prévision et pas l'émulateur) : échec.
+  if [ "$code" = 000 ] || [ "$code" = 429 ] || [ "$code" -ge 500 ]; then
+    echo "::warning::Open-Meteo indisponible (HTTP $code) : prévision locale non vérifiée"
+  else
+    exit 1
+  fi
 fi
 if grep -q " E Meteo" errors.txt; then echo "ERREUR DANS L'APPLI"; exit 1; fi
 if ! grep -q "Appli affichée" position.txt; then echo "APPLI NON AFFICHÉE"; adb logcat -d -s Meteo:W | tail -40; exit 1; fi
