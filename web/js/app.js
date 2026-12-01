@@ -7,6 +7,7 @@ import { startScene, skyKind } from './scene.js';
 import { beachFlag } from './activities.js';
 import { dayPeriods, threeHourly, dayText } from './daydetail.js';
 import { fetchElevations, ringPoints, detectMountain, fetchMountainHourly, buildMountain, mountainLinks, DANGER } from './mountain.js';
+import { favoriteOf, findFavorite, samePlace, toggleFavorite, removeFavorite, moveFavorite } from './favorites.js';
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -21,14 +22,20 @@ const store = {
 let current = null;
 let raw = null;
 
-// Dernière mesure de la station Météo-France proche, gardée par l'appli Android (null sur le site).
-function readObservation() {
-  try { return JSON.parse(window.MeteoApp?.observation?.() || 'null'); } catch { return null; }
+// Dernière mesure de la station Météo-France proche du lieu affiché, gardée par l'appli Android (null sur le site).
+// Celle du widget (position du téléphone) ou celle relevée pour une ville favorite ou cherchée.
+function readObservation(fc) {
+  const app = window.MeteoApp;
+  if (!app) return null;
+  try {
+    const json = app.observationNear && fc?.latitude != null ? app.observationNear(fc.latitude, fc.longitude) : app.observation?.();
+    return JSON.parse(json || 'null');
+  } catch { return null; }
 }
 // L'appli Android prévient quand une nouvelle mesure est arrivée.
 window.onObservation = () => {
   if (!raw) return;
-  const fc = applyObservation(raw, readObservation());
+  const fc = applyObservation(raw, readObservation(raw));
   if (fc === current) return;
   current = fc;
   render(fc);
@@ -145,10 +152,14 @@ async function load() {
     fc = freshen(fc);
     raw = fc;
     // Température mesurée par la station proche (appli Android avec une clé Météo-France).
-    fc = applyObservation(fc, readObservation());
+    fc = applyObservation(fc, readObservation(fc));
     current = fc;
     render(fc);
+    // Pas encore de mesure pour ce lieu (ville favorite, autre ville) : le téléphone la demande à la station
+    // Météo-France la plus proche (15 km au plus), puis prévient la page (window.onObservation).
+    if (!fc.obs && raw.latitude != null) window.MeteoApp?.measure?.(raw.latitude, raw.longitude);
   } catch (e) {
+    renderFavButton(null);
     $('#hero').innerHTML = `<div class="skeleton">Impossible de charger la météo : ${esc(e.message)}</div>`;
   } finally {
     btn.classList.remove('spin');
@@ -166,6 +177,7 @@ function arrow(deg) {
 
 function render(fc) {
   $('#place-name').textContent = fc.place;
+  renderFavButton(fc);
   const age = Math.round((Date.now() - Date.parse(fc.generatedAt)) / 60000);
   $('#updated').textContent = age < 1 ? 'à l\'instant' : age < 60 ? `il y a ${age} min` : `il y a ${Math.round(age / 60)} h`;
   renderAlerts(fc.alerts || []);
@@ -724,38 +736,126 @@ const radar = {
   },
 };
 
-// ---------- Choix du lieu ----------
+// ---------- Choix du lieu et favoris ----------
+
+const favorites = () => store.get('favorites') || [];
+function saveFavorites(list) {
+  store.set('favorites', list.length ? list : null);
+  renderQuick();
+  renderFavorites();
+  if (current) renderFavButton(current);
+}
+
+// Lieu affiché qu'on peut mettre en favori : ville cherchée ou favorite, ou commune du mode « ma position »
+// quand sa prévision est calculée sur place. Pas les lieux suivis (Le Lavandou, Cambrils), toujours proposés.
+function favoritable(fc) {
+  const sel = store.get('place') ?? { gps: true };
+  if (sel.latitude != null) return favoriteOf(sel);
+  if (sel.gps && fc?.local) return favoriteOf({ name: fc.place, latitude: fc.latitude, longitude: fc.longitude, timezone: fc.timezone });
+  return null;
+}
+
+function renderFavButton(fc) {
+  const btn = $('#fav-btn');
+  const spot = favoritable(fc);
+  btn.hidden = !spot;
+  if (!spot) return;
+  const on = findFavorite(favorites(), spot) >= 0;
+  btn.textContent = on ? '★' : '☆';
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', String(on));
+  btn.setAttribute('aria-label', on ? `Retirer ${spot.name} des favoris` : `Ajouter ${spot.name} aux favoris`);
+}
+
+function choose(place) {
+  store.set('place', place);
+  $('#place-dialog').close();
+  renderQuick();
+  load();
+}
+
+// Raccourcis sous la barre du haut : ma position, lieux suivis, puis villes favorites, d'un appui.
+async function renderQuick() {
+  const nav = $('#quick');
+  const sel = store.get('place') ?? { gps: true };
+  const tracked = await trackedPlaces();
+  const favs = favorites();
+  const chips = [
+    { label: '📍 Ma position', place: { gps: true }, on: !!sel.gps },
+    ...tracked.map((p) => {
+      const place = p.path === 'data/' ? { home: true } : { tracked: p.path };
+      return { label: p.place, place, on: p.path === 'data/' ? !!sel.home : sel.tracked === p.path };
+    }),
+    ...favs.map((f) => ({ label: `★ ${f.name}`, place: f, on: sel.latitude != null && samePlace(sel, f) })),
+  ];
+  // Sans favori ni lieu suivi, une seule puce ne sert à rien.
+  nav.hidden = chips.length < 2;
+  nav.innerHTML = chips.map((c, i) => `<button type="button" class="chip${c.on ? ' on' : ''}" data-i="${i}"${c.on ? ' aria-current="true"' : ''}>${esc(c.label)}</button>`).join('');
+  nav.querySelectorAll('button').forEach((b) => (b.onclick = () => choose(chips[+b.dataset.i].place)));
+  nav.querySelector('.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
+// Favoris dans la fenêtre de choix du lieu : afficher, monter d'un cran, retirer.
+function renderFavorites() {
+  const ul = $('#favorites');
+  const favs = favorites();
+  ul.hidden = !favs.length;
+  ul.innerHTML = favs.map((f, i) => `<li class="row">
+      <button type="button" class="pick" data-i="${i}">★ ${esc(f.name)}<small>${esc(f.admin || 'favori')}</small></button>
+      ${i > 0 ? `<button type="button" class="mini" data-up="${i}" aria-label="Monter ${esc(f.name)}">↑</button>` : ''}
+      <button type="button" class="mini" data-del="${i}" aria-label="Retirer ${esc(f.name)} des favoris">✕</button>
+    </li>`).join('');
+  ul.querySelectorAll('.pick').forEach((b) => (b.onclick = () => choose(favs[+b.dataset.i])));
+  ul.querySelectorAll('[data-up]').forEach((b) => (b.onclick = () => saveFavorites(moveFavorite(favs, +b.dataset.up, -1))));
+  ul.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => saveFavorites(removeFavorite(favs, favs[+b.dataset.del]))));
+}
 
 function setupSearch() {
   const dlg = $('#place-dialog');
   const input = $('#search-input');
   const list = $('#search-results');
   let timer;
-  $('#place-btn').onclick = () => { dlg.showModal(); input.focus(); };
-  $('#home-btn').onclick = () => { store.set('place', { home: true }); dlg.close(); load(); };
-  $('#gps-btn').onclick = () => { store.set('place', { gps: true }); dlg.close(); load(); };
+  let results = [];
+  $('#place-btn').onclick = () => { renderFavorites(); dlg.showModal(); input.focus(); };
+  $('#home-btn').onclick = () => choose({ home: true });
+  $('#gps-btn').onclick = () => choose({ gps: true });
+  $('#fav-btn').onclick = () => {
+    const spot = favoritable(current);
+    if (spot) saveFavorites(toggleFavorite(favorites(), spot));
+  };
   trackedPlaces().then((places) => {
     $('#tracked').innerHTML = places.map((p, i) => `<li><button type="button" data-i="${i}">⭐ ${esc(p.place)}<small>prévision complète</small></button></li>`).join('');
     $('#tracked').querySelectorAll('button').forEach((b) => (b.onclick = () => {
       const p = places[+b.dataset.i];
-      store.set('place', p.path === 'data/' ? { home: true } : { tracked: p.path });
-      dlg.close();
-      load();
+      choose(p.path === 'data/' ? { home: true } : { tracked: p.path });
     }));
   });
+  // Résultats de recherche : un appui sur la ville l'affiche, l'étoile l'ajoute aux favoris (ou l'en retire).
+  const showResults = () => {
+    const favs = favorites();
+    list.innerHTML = results.map((r, i) => {
+      const on = findFavorite(favs, r) >= 0;
+      return `<li class="row">
+        <button type="button" class="pick" data-i="${i}">${esc(r.name)}<small>${esc(r.admin)}</small></button>
+        <button type="button" class="mini star${on ? ' on' : ''}" data-fav="${i}" aria-pressed="${on}" aria-label="${on ? 'Retirer des' : 'Ajouter aux'} favoris">${on ? '★' : '☆'}</button>
+      </li>`;
+    }).join('') || '<li><small>Aucun résultat</small></li>';
+    list.querySelectorAll('.pick').forEach((b) => (b.onclick = () => choose(results[+b.dataset.i])));
+    list.querySelectorAll('[data-fav]').forEach((b) => (b.onclick = () => {
+      saveFavorites(toggleFavorite(favorites(), results[+b.dataset.fav]));
+      showResults();
+    }));
+  };
   input.oninput = () => {
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      if (input.value.trim().length < 2) { list.innerHTML = ''; return; }
-      const results = await geocode(input.value.trim()).catch(() => []);
-      list.innerHTML = results.map((r, i) => `<li><button type="button" data-i="${i}">${esc(r.name)}<small>${esc(r.admin)}</small></button></li>`).join('') || '<li><small>Aucun résultat</small></li>';
-      list.querySelectorAll('button').forEach((b) => (b.onclick = () => {
-        store.set('place', results[+b.dataset.i]);
-        dlg.close();
-        load();
-      }));
+      if (input.value.trim().length < 2) { results = []; list.innerHTML = ''; return; }
+      results = await geocode(input.value.trim()).catch(() => []);
+      showResults();
     }, 250);
   };
+  renderFavorites();
+  renderQuick();
 }
 
 $('#refresh').onclick = load;

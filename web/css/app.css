@@ -72,6 +72,7 @@ body::before {
   transition: opacity .8s;
 }
 button { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
 a { color: var(--accent); }
 
 /* ---------- Barre du haut ---------- */
@@ -91,6 +92,16 @@ a { color: var(--accent); }
 .icon-btn:hover, .icon-btn:active { background: rgb(255 255 255 / 12%); }
 .icon-btn.spin svg { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Étoile des favoris, à côté du nom du lieu, et raccourcis vers les villes favorites */
+.icon-btn.fav { font-size: 20px; line-height: 1; width: 36px; height: 36px; padding: 0; flex: none; color: var(--muted); }
+.icon-btn.fav.on { color: #ffd43b; }
+.quick {
+  display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none;
+  max-width: 760px; margin: 0 auto 10px; padding: 0 14px;
+}
+.quick::-webkit-scrollbar { display: none; }
+.quick .chip { flex: none; font-size: 14px; padding: 6px 12px; }
 
 main { max-width: 760px; margin: 0 auto; padding: 0 14px; display: grid; gap: 12px; }
 
@@ -347,6 +358,11 @@ dialog::backdrop { background: rgb(0 0 0 / 45%); backdrop-filter: blur(4px); }
 .search li button:hover { background: rgb(255 255 255 / 8%); }
 .search li small { color: var(--muted); display: block; }
 .search ul.tracked { margin: 4px 0 8px; border-bottom: 1px solid var(--line); }
+.search ul.favorites:empty { display: none; }
+.search li.row { display: flex; align-items: center; gap: 2px; }
+.search li.row .pick { flex: 1; min-width: 0; }
+.search li.row .mini { width: auto; flex: none; padding: 10px 12px; color: var(--muted); font-size: 16px; }
+.search li.row .mini.on { color: #ffd43b; }
 .dialog-actions { display: flex; justify-content: space-between; }
 .link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 6px 0; }
 .gps { width: 100%; padding: 12px 14px; margin-bottom: 8px; border-radius: 14px; border: 1px solid var(--card-edge); background: rgb(255 255 255 / 8%); color: inherit; font: inherit; cursor: pointer; text-align: left; }

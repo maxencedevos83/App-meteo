@@ -19,16 +19,19 @@
       <span id="place-name">…</span>
       <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     </button>
+    <button id="fav-btn" class="icon-btn fav" aria-label="Ajouter aux favoris" aria-pressed="false" hidden>☆</button>
     <div class="updated" id="updated"></div>
     <button id="refresh" class="icon-btn" aria-label="Actualiser">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
   </header>
+  <nav id="quick" class="quick" aria-label="Lieux favoris" hidden></nav>
 
   <dialog id="place-dialog">
     <form method="dialog" class="search">
       <button type="button" id="gps-btn" class="gps">📍 Suivre ma position</button>
       <ul id="tracked" class="tracked"></ul>
+      <ul id="favorites" class="tracked favorites" aria-label="Favoris"></ul>
       <input id="search-input" type="search" placeholder="Ville, plage, spot…" autocomplete="off">
       <ul id="search-results"></ul>
       <div class="dialog-actions">
