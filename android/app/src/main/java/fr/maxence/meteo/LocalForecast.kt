@@ -32,9 +32,7 @@ object LocalForecast {
     fun build(lat: Double, lon: Double, place: String): JSONObject {
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=$VARS" +
             "&models=${MODELS.joinToString(",") { it.first }}&wind_speed_unit=kn&timezone=auto&forecast_days=8"
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 15000; readTimeout = 20000 }
-        val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        conn.disconnect()
+        val json = JSONObject(fetch(url))
         val offsetSec = json.optInt("utc_offset_seconds", 0)
         val hourly = json.getJSONObject("hourly")
         val times = hourly.getJSONArray("time")
@@ -165,6 +163,27 @@ object LocalForecast {
         out.put("alerts", JSONArray())
         out.put("sessions", JSONArray())
         return out
+    }
+
+    /**
+     * Lit la réponse d'Open-Meteo. En cas d'erreur HTTP, le motif renvoyé par le serveur (« reason »)
+     * est gardé dans l'exception : sans lui, Android ne donne qu'un FileNotFoundException muet.
+     */
+    private fun fetch(url: String): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 15000; readTimeout = 20000 }
+        try {
+            val code = conn.responseCode
+            if (code >= 400) {
+                val body = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val reason = runCatching { JSONObject(body).optString("reason") }.getOrNull()?.takeIf { it.isNotEmpty() } ?: body.take(200)
+                val msg = "Open-Meteo HTTP $code : $reason"
+                // Serveur saturé ou en panne : passager, on réessaiera. Requête refusée (4xx) : c'est notre URL qui est en cause.
+                throw if (code >= 500 || code == 429) java.io.IOException(msg) else IllegalStateException(msg)
+            }
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     // Plus le code est marquant (orage > neige > pluie > nuages), plus il l'emporte pour la journée.
