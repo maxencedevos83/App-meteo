@@ -30,9 +30,15 @@ object LocalForecast {
     )
 
     fun build(lat: Double, lon: Double, place: String): JSONObject {
-        val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=$VARS" +
-            "&models=${MODELS.joinToString(",") { it.first }}&wind_speed_unit=kn&timezone=auto&forecast_days=8"
-        val json = JSONObject(fetch(url))
+        fun url(models: List<String>) = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=$VARS" +
+            "&models=${models.joinToString(",")}&wind_speed_unit=kn&timezone=auto&forecast_days=8"
+        val json = try {
+            JSONObject(fetch(url(MODELS.map { it.first })))
+        } catch (e: Exception) {
+            // Requête groupée refusée (modèle retiré, serveur capricieux) : un appel par modèle,
+            // pour qu'un modèle en panne n'emporte pas les autres.
+            perModel(::url) ?: throw e
+        }
         val offsetSec = json.optInt("utc_offset_seconds", 0)
         val hourly = json.getJSONObject("hourly")
         val times = hourly.getJSONArray("time")
@@ -122,7 +128,7 @@ object LocalForecast {
         // Fiabilité : accord entre modèles sur la température des 24 prochaines heures.
         val meanSpread = next.take(24).map { it.spread }.average().takeIf { !it.isNaN() } ?: 0.0
         out.put("confidence", (95 - meanSpread * 12).roundToInt().coerceIn(35, 95))
-        out.put("sources", MODELS.size)
+        out.put("sources", MODELS.count { (m, _) -> cols.getValue(m)["temperature_2m"] != null })
 
         out.put("h", JSONArray().apply {
             for (i in 1 until next.size step 2) {
@@ -163,6 +169,20 @@ object LocalForecast {
         out.put("alerts", JSONArray())
         out.put("sessions", JSONArray())
         return out
+    }
+
+    /** Réponses modèle par modèle réunies au format de la requête groupée (séries suffixées _modèle), ou null si aucune. */
+    private fun perModel(url: (List<String>) -> String): JSONObject? {
+        var merged: JSONObject? = null
+        for ((m, _) in MODELS) {
+            val one = runCatching { JSONObject(fetch(url(listOf(m)))) }.getOrNull() ?: continue
+            val h = one.optJSONObject("hourly") ?: continue
+            val base = merged ?: JSONObject().put("utc_offset_seconds", one.optInt("utc_offset_seconds", 0))
+                .put("hourly", JSONObject().put("time", h.getJSONArray("time"))).also { merged = it }
+            val target = base.getJSONObject("hourly")
+            for (name in VARS.split(',')) (h.optJSONArray("${name}_$m") ?: h.optJSONArray(name))?.let { target.put("${name}_$m", it) }
+        }
+        return merged
     }
 
     /**
