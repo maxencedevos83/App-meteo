@@ -117,6 +117,19 @@ export function freshen(fc, now = new Date()) {
   };
 }
 
+// Température « maintenant » au dixième : les valeurs horaires sont celles de l'heure pile,
+// on interpole donc entre l'heure en cours et la suivante selon les minutes écoulées.
+export function nowValue(fc, key = 'temp') {
+  const [a, b] = fc.hours || [];
+  if (a?.[key] == null) return null;
+  const sameHour = fc.now && a.time.slice(0, 13) === fc.now.slice(0, 13);
+  const f = sameHour ? (+fc.now.slice(14, 16) || 0) / 60 : 0;
+  return r1(b?.[key] == null ? a[key] : a[key] + (b[key] - a[key]) * f);
+}
+
+// 14.3 → « 14,3 » (virgule française), pour l'affichage au dixième.
+export const tenth = (v) => (v == null ? '–' : (Math.round(v * 10) / 10).toFixed(1).replace('.', ','));
+
 const FR_DAYS = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
 const dayName = (date) => FR_DAYS[new Date(date + 'T12:00:00Z').getUTCDay()];
 
@@ -144,8 +157,10 @@ export function buildWidget(fc) {
     lon: fc.longitude,
     updated: fc.now.slice(11, 16).replace(':', 'h'),
     updatedIso: fc.generatedAt,
-    temp: r0(cur.temp),
-    feels: r0(cur.feels),
+    // Au dixième (14.3) ; tempText = « 14,3 » prêt à afficher dans KWGT.
+    temp: nowValue(fc, 'temp'),
+    tempText: tenth(nowValue(fc, 'temp')),
+    feels: r0(nowValue(fc, 'feels')),
     code: cur.code,
     isDay: cur.isDay,
     icon: codeEmoji(cur.code, cur.isDay),

@@ -1,6 +1,6 @@
 import { codeEmoji, codeLabel, dirLabel, kmh, KMH, localKey } from './ensemble.js';
 import { fetchAllOpenMeteo, fetchEnsemblePop, fetchNowcast, fetchMarine, fetchAgri, geocode, reverseGeocode, distanceKm } from './sources.js';
-import { buildForecast, freshen } from './forecast.js';
+import { buildForecast, freshen, nowValue, tenth } from './forecast.js';
 import { skyDay } from './astro.js';
 import { buildAlerts, dayWord } from './alerts.js';
 import { startScene, skyKind } from './scene.js';
@@ -171,6 +171,12 @@ function render(fc) {
   window.MeteoApp?.ready?.(fc.place, fc.days.length);
 }
 
+// Grande température au dixième : l'entier en grand, la décimale plus petite pour que ça tienne à côté de l'icône.
+function heroTemp(t) {
+  const [whole, dec] = tenth(t).split(',');
+  return dec == null ? `${whole}°` : `${whole}<span class="dec">,${dec}</span>°`;
+}
+
 function renderHero(fc) {
   const h = fc.hours[0];
   // Tard le soir, min/max des 24 h à venir plutôt que de la fin de journée.
@@ -184,8 +190,8 @@ function renderHero(fc) {
     <div class="hero-main">
       <div>
         <div class="hero-cond">${codeLabel(h.code, h.isDay)}</div>
-        <div class="hero-temp">${r0(h.temp)}°</div>
-        <div class="hero-sub"><span>Ressenti <b>${r0(h.feels)}°</b></span><span>↓ <b>${r0(d.min)}°</b> &nbsp;↑ <b>${r0(d.max)}°</b></span></div>
+        <div class="hero-temp">${heroTemp(nowValue(fc, 'temp'))}</div>
+        <div class="hero-sub"><span>Ressenti <b>${r0(nowValue(fc, 'feels'))}°</b></span><span>↓ <b>${r0(d.min)}°</b> &nbsp;↑ <b>${r0(d.max)}°</b></span></div>
       </div>
       <div class="hero-icon" aria-label="${codeLabel(h.code, h.isDay)}">${['clear', 'partly'].includes(skyKind(h.code)) ? '' : codeEmoji(h.code, h.isDay)}</div>
     </div>

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { combine, daily, deriveCode, leadFactor, MODELS, windguruPrior, WINDGURU_GROUP_PRIOR } from '../web/js/ensemble.js';
 import { fetchAllOpenMeteo } from '../web/js/sources.js';
-import { buildForecast, buildWidget, rainNextHour } from '../web/js/forecast.js';
+import { buildForecast, buildWidget, nowValue, rainNextHour, tenth } from '../web/js/forecast.js';
 import { parseForecast } from '../scripts/windguru.mjs';
 import { archiveRun, computeSkill, mergeObs } from '../scripts/verify.mjs';
 
@@ -171,4 +171,18 @@ test('corrections par régime de vent : le secteur prévu choisit la correction'
   assert.equal(w.wind, 15);
   assert.equal(e.temp, 20);
   assert.equal(e.wind, 10);
+});
+
+test('température au dixième, interpolée dans l\'heure', () => {
+  const fc = { now: '2026-12-01T13:30', hours: [{ time: '2026-12-01T13:00', temp: 14.2, feels: 13 }, { time: '2026-12-01T14:00', temp: 15.0, feels: 14 }] };
+  assert.equal(nowValue(fc), 14.6);
+  assert.equal(nowValue({ ...fc, now: '2026-12-01T13:00' }), 14.2);
+  // Prévision pas encore recalée sur l'heure : on garde la valeur de la première heure.
+  assert.equal(nowValue({ ...fc, now: '2026-12-01T12:45' }), 14.2);
+  assert.equal(nowValue({ ...fc, hours: [fc.hours[0]] }), 14.2);
+  assert.equal(nowValue({ ...fc, hours: [] }), null);
+  assert.equal(tenth(14.26), '14,3');
+  assert.equal(tenth(-0.44), '-0,4');
+  assert.equal(tenth(15), '15,0');
+  assert.equal(tenth(null), '–');
 });

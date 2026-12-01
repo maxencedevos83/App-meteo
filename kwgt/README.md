@@ -18,7 +18,8 @@ https://maxencedevos83.github.io/App-meteo/data/widget.json
 | Élément | Formule |
 |---|---|
 | Lieu | `$wg(gv(url), json, ".place")$` |
-| Température | `$wg(gv(url), json, ".temp")$°` |
+| Température (au dixième, « 14,3 ») | `$wg(gv(url), json, ".tempText")$°` |
+| Température arrondie | `$mu(round, wg(gv(url), json, ".temp"))$°` |
 | Icône (emoji) | `$wg(gv(url), json, ".icon")$` |
 | Ciel | `$wg(gv(url), json, ".cond")$` |
 | Min / max | `$wg(gv(url), json, ".min")$° / $wg(gv(url), json, ".max")$°` |
@@ -61,7 +62,7 @@ $if(wg(gv(url), json, ".wind") < 5, #FFFFFF, wg(gv(url), json, ".wind") < 10, #A
 
 ```json
 {
-  "place": "Le Lavandou", "updated": "21h37", "temp": 14, "feels": 12,
+  "place": "Le Lavandou", "updated": "21h37", "temp": 14.3, "tempText": "14,3", "feels": 12,
   "icon": "🌤️", "cond": "Peu nuageux", "code": 1,
   "wind": 12, "gust": 19, "dir": "E", "dirDeg": 95,
   "pop": 10, "rain": "Pas de pluie dans l'heure",

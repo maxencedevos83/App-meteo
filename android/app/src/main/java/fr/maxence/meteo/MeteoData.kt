@@ -166,6 +166,18 @@ object MeteoData {
             }
             out.put("h", hours)
         }
+        // Au dixième : les valeurs horaires sont celles de l'heure pile, on interpole entre l'heure
+        // en cours et la suivante selon les minutes écoulées (sinon 14,0 puis 15,0 d'un coup).
+        out.optJSONArray("chart")?.let { c ->
+            if (c.length() >= 2 && c.getJSONObject(0).optString("t") == hourKey) {
+                val f = java.util.Calendar.getInstance().apply { timeInMillis = now }.get(java.util.Calendar.MINUTE) / 60.0
+                for (k in listOf("temp", "feels")) {
+                    val a = c.getJSONObject(0).optDouble(k)
+                    val b = c.getJSONObject(1).optDouble(k)
+                    if (!a.isNaN() && !b.isNaN()) out.put(k, Math.round((a + (b - a) * f) * 10) / 10.0)
+                }
+            }
+        }
         // Jours passés retirés.
         val days = out.optJSONArray("d")
         if (days != null && days.length() > 0 && days.getJSONObject(0).has("date")) {
@@ -180,6 +192,18 @@ object MeteoData {
                 out.put("d", kept)
             }
         }
+        return out
+    }
+
+    /** Température au dixième, virgule française : 14.3 → « 14,3 ». */
+    fun tenth(t: Double?): String = t?.let { String.format(java.util.Locale.FRANCE, "%.1f", it) } ?: "–"
+
+    /** Grande température : l'entier en grand, la décimale plus petite (« 14,3° »). */
+    fun tempText(t: Double?): CharSequence {
+        val s = tenth(t)
+        val comma = s.indexOf(',')
+        val out = android.text.SpannableStringBuilder("$s°")
+        if (comma > 0) out.setSpan(android.text.style.RelativeSizeSpan(0.5f), comma, s.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return out
     }
 

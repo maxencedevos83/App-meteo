@@ -203,7 +203,7 @@ class MeteoWidget : AppWidgetProvider() {
                 v.setTextViewText(R.id.rain, "Touchez ⟳")
                 return v to listOf(Block(listOf(R.id.wind)), Block(listOf(R.id.rain)))
             }
-            v.setTextViewText(R.id.temp, "${int(d, "temp")}°")
+            v.setTextViewText(R.id.temp, MeteoData.tempText(num(d, "temp")))
             v.setTextViewText(R.id.wind, windLine(d))
             val rain = d.optString("rain")
             val sea = num(d, "sea")?.let { " · mer ${Math.round(it)}°" } ?: ""
@@ -242,7 +242,7 @@ class MeteoWidget : AppWidgetProvider() {
             v.setTextViewText(R.id.updated, (if (narrowHeader) "" else "maj ") + d.optString("updated") + stale)
 
             // Temps actuel.
-            v.setTextViewText(R.id.temp, "${int(d, "temp")}°")
+            v.setTextViewText(R.id.temp, MeteoData.tempText(num(d, "temp")))
             v.setTextViewText(R.id.cond, d.optString("cond"))
             v.setTextViewText(R.id.feels, "Ressenti ${int(d, "feels")}° · ↓${int(d, "min")}° ↑${int(d, "max")}°")
             v.setTextViewText(R.id.wind, windLine(d))
