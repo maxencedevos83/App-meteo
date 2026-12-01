@@ -152,6 +152,8 @@ class AppActivity : Activity() {
             val data = MeteoData.refresh(ctx)
             runCatching { MeteoWidget.render(ctx, data) }.onFailure { Log.e(TAG, "Widget", it) }
             if (MeteoData.lastError(ctx) == null) runCatching { Notifier.notifyNew(ctx, data) }.onFailure { Log.e(TAG, "Alertes", it) }
+            // Nouvelle mesure de la station : la page recale sa température.
+            if (data?.has("obs") == true) runOnUiThread { runCatching { web.evaluateJavascript("window.onObservation && window.onObservation()", null) } }
         }
     }
 
@@ -235,6 +237,11 @@ class AppActivity : Activity() {
                 web.setBackgroundColor(b)
             }
         }
+
+        /** Dernière mesure de la station Météo-France proche (JSON), si une clé est saisie dans les réglages. */
+        @JavascriptInterface
+        fun observation(): String? =
+            if (Observation.key(applicationContext).isEmpty()) null else Observation.cached(applicationContext)?.toString()
 
         /** Appelé par la page une fois la prévision affichée (sert aussi à l'essai sur émulateur). */
         @JavascriptInterface

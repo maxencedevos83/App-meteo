@@ -132,6 +132,7 @@ main { max-width: 760px; margin: 0 auto; padding: 0 14px; display: grid; gap: 12
   filter: drop-shadow(0 4px 18px rgb(0 0 0 / 22%));
 }
 .hero-temp .dec { font-size: .42em; letter-spacing: -1px; margin-left: 2px; }
+.hero-obs { color: var(--muted); font-size: 13px; margin: 0 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100vw - 48px); }
 .hero-sub { color: var(--muted); font-size: 15px; display: flex; gap: 14px; flex-wrap: wrap; }
 .hero-sub b { color: var(--ink); font-weight: 500; }
 .hero-icon { width: 128px; height: 128px; display: grid; place-items: center; font-size: 84px; line-height: 1; margin-top: 4px; filter: drop-shadow(0 6px 18px rgb(0 0 0 / 25%)); }

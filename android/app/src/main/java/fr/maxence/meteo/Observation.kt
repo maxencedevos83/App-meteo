@@ -1,0 +1,205 @@
+package fr.maxence.meteo
+
+import android.content.Context
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Température mesurée en direct par la station Météo-France la plus proche (API « Données d'observation »
+ * du portail public-api.meteofrance.fr, clé personnelle et gratuite saisie dans les réglages).
+ *
+ * La clé reste sur le téléphone : le dépôt et le site sont publics, elle n'y apparaît jamais.
+ * La mesure remplace la température « maintenant » et corrige les heures suivantes de l'écart
+ * mesuré − prévu, une correction qui s'efface en 6 heures (voir [MeteoData.fresh]).
+ */
+object Observation {
+    private const val PREFS = "meteo"
+    private const val API = "https://public-api.meteofrance.fr/public/DPObs/v1/"
+    private const val PAQUET = "https://public-api.meteofrance.fr/public/DPPaquetObs/v1/"
+    private const val MAX_KM = 15.0
+    private const val MIN_INTERVAL_MS = 6 * 60_000L
+    private const val LIST_TTL_MS = 7 * 24 * 3_600_000L
+    /** Une mesure plus vieille ne sert plus (le téléphone hors ligne, l'API muette…). */
+    const val MAX_AGE_MS = 90 * 60_000L
+
+    // À défaut de liste des stations : Bormes-les-Mimosas, à 6,5 km du Lavandou.
+    private val FALLBACK = Station("83019002", "Bormes Les Mimosas", 43.1508, 6.3417)
+
+    class Station(val id: String, val name: String, val lat: Double, val lon: Double)
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun key(context: Context): String = prefs(context).getString("mfKey", "")!!.trim()
+
+    fun setKey(context: Context, key: String) {
+        prefs(context).edit().putString("mfKey", key.trim()).remove("obs").remove("obsAt").remove("obsError").apply()
+    }
+
+    /** Dernière mesure connue (JSON : t en °C, time en ISO UTC, station, km), ou null. */
+    fun cached(context: Context): JSONObject? =
+        prefs(context).getString("obs", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    fun lastError(context: Context): String? = prefs(context).getString("obsError", null)
+
+    /**
+     * Ajoute à la prévision la dernière mesure de la station proche de son lieu (champ "obs").
+     * Réseau : à appeler hors du fil principal. Sans clé, la prévision est rendue telle quelle.
+     */
+    fun attach(context: Context, data: JSONObject?): JSONObject? {
+        if (data == null || key(context).isEmpty()) return data
+        val lat = data.optDouble("lat", Double.NaN)
+        val lon = data.optDouble("lon", Double.NaN)
+        if (lat.isNaN() || lon.isNaN()) return data
+        val obs = runCatching { fetch(context, lat, lon) }
+            .onFailure {
+                Log.w("Meteo", "Mesure Météo-France impossible : $it")
+                prefs(context).edit().putString("obsError", it.message ?: it.javaClass.simpleName).apply()
+            }
+            .getOrNull() ?: cached(context)
+        if (obs != null && LocalForecast.distanceKm(lat, lon, obs.optDouble("lat"), obs.optDouble("lon")) <= MAX_KM) data.put("obs", obs)
+        return data
+    }
+
+    private fun fetch(context: Context, lat: Double, lon: Double): JSONObject? {
+        val p = prefs(context)
+        val last = cached(context)
+        // Pas plus d'une mesure toutes les 6 minutes (rythme des mesures) pour le même endroit.
+        if (last != null && System.currentTimeMillis() - p.getLong("obsAt", 0) < MIN_INTERVAL_MS &&
+            LocalForecast.distanceKm(lat, lon, last.optDouble("forLat"), last.optDouble("forLon")) < 1.0) return last
+        val list = stations(context)
+        val candidates = list
+            .map { it to LocalForecast.distanceKm(lat, lon, it.lat, it.lon) }
+            .filter { it.second <= MAX_KM }
+            .sortedBy { it.second }
+            .take(3)
+        // 1. API ciblée « Données d'observation » (DPObs) : station par station.
+        var error: Throwable? = null
+        for ((s, km) in candidates) {
+            val m = try {
+                latest(context, s.id, "infrahoraire-6m") ?: latest(context, s.id, "horaire")
+            } catch (e: Exception) { error = e; break } ?: continue
+            return save(context, m, s, km, lat, lon)
+        }
+        // 2. API « Paquet observations » (DPPaquetObs) : toutes les stations d'un département d'un coup.
+        //    Une clé peut n'être abonnée qu'à l'une des deux API.
+        val depts = candidates.map { it.first.id.take(2) }.distinct().ifEmpty { listOf("83").takeIf { LocalForecast.distanceKm(lat, lon, FALLBACK.lat, FALLBACK.lon) < 60 } ?: emptyList() }
+        val records = try { paquet(context, depts) } catch (e: Exception) { error = error ?: e; emptyList() }
+        val best = records
+            .groupBy { it.optString("geo_id_insee").padStart(8, '0') }
+            .mapNotNull { (id, rs) ->
+                val m = rs.maxByOrNull { it.getString("validity_time") } ?: return@mapNotNull null
+                val known = list.firstOrNull { it.id == id } ?: FALLBACK.takeIf { it.id == id }
+                val sLat = m.optDouble("lat").takeIf { !it.isNaN() } ?: known?.lat ?: return@mapNotNull null
+                val sLon = m.optDouble("lon").takeIf { !it.isNaN() } ?: known?.lon ?: return@mapNotNull null
+                val st = Station(id, known?.name ?: "station $id", sLat, sLon)
+                Triple(m, st, LocalForecast.distanceKm(lat, lon, sLat, sLon))
+            }
+            .filter { it.third <= MAX_KM }
+            .minByOrNull { it.third }
+        if (best != null) return save(context, best.first, best.second, best.third, lat, lon)
+        error?.let { throw it }
+        if (candidates.isEmpty() && records.isEmpty()) throw IllegalStateException("aucune station Météo-France à moins de ${MAX_KM.toInt()} km")
+        throw IllegalStateException("aucune mesure récente des stations proches")
+    }
+
+    private fun save(context: Context, m: JSONObject, s: Station, km: Double, lat: Double, lon: Double): JSONObject {
+        val out = JSONObject()
+            .put("t", Math.round((m.getDouble("t") - 273.15) * 10) / 10.0)
+            .put("time", m.getString("validity_time"))
+            .put("station", s.name).put("id", s.id)
+            .put("km", Math.round(km * 10) / 10.0)
+            .put("lat", s.lat).put("lon", s.lon)
+            .put("forLat", lat).put("forLon", lon)
+        Log.i("Meteo", "Mesure Météo-France : ${s.name} (${out.optDouble("km")} km) ${out.optDouble("t")}° à ${out.optString("time")}")
+        prefs(context).edit().putString("obs", out.toString()).putLong("obsAt", System.currentTimeMillis()).remove("obsError").apply()
+        return out
+    }
+
+    /** Mesures 6 min (à défaut horaires) des stations des départements donnés, avec une température. */
+    private fun paquet(context: Context, depts: List<String>): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        for (d in depts) for (kind in listOf("infrahoraire-6m", "horaire")) {
+            // Nom du paramètre selon les versions de la documentation : on essaie les deux graphies.
+            val body = get(context, "${PAQUET}paquet/$kind?id-departement=$d&format=json")
+                ?: get(context, "${PAQUET}paquet/$kind?id_departement=$d&format=json") ?: continue
+            val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
+            val rs = (0 until arr.length()).map { arr.getJSONObject(it) }
+                .filter { it.has("t") && !it.isNull("t") && it.has("validity_time") && it.has("geo_id_insee") }
+            if (rs.isNotEmpty()) { out += rs; break }
+        }
+        return out
+    }
+
+    /** Dernière mesure de température d'une station, ou null si elle n'en publie pas. */
+    private fun latest(context: Context, id: String, kind: String): JSONObject? {
+        val body = get(context, "${API}station/$kind?id_station=$id&format=json") ?: return null
+        val arr = runCatching { JSONArray(body) }.getOrNull() ?: return null
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { it.has("t") && !it.isNull("t") && it.has("validity_time") }
+            .maxByOrNull { it.getString("validity_time") }
+    }
+
+    /** Stations Météo-France (liste gardée une semaine) ; à défaut, Bormes-les-Mimosas. */
+    private fun stations(context: Context): List<Station> {
+        val p = prefs(context)
+        val fresh = System.currentTimeMillis() - p.getLong("mfStationsAt", 0) < LIST_TTL_MS
+        var csv = if (fresh) p.getString("mfStations", null) else null
+        if (csv == null) {
+            csv = runCatching { get(context, "${API}liste-stations") }.onFailure { Log.w("Meteo", "Liste des stations : $it") }.getOrNull()
+            if (csv != null && parseStations(csv).isNotEmpty()) p.edit().putString("mfStations", csv).putLong("mfStationsAt", System.currentTimeMillis()).apply()
+            else csv = p.getString("mfStations", null)
+        }
+        return csv?.let { parseStations(it) }?.takeIf { it.isNotEmpty() } ?: listOf(FALLBACK)
+    }
+
+    /** Liste CSV (séparateur ;) : on repère les colonnes par leur nom, sans dépendre de leur ordre. */
+    fun parseStations(csv: String): List<Station> {
+        val lines = csv.lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.size < 2) return emptyList()
+        val head = lines[0].split(';').map { it.trim().trim('"').lowercase() }
+        fun col(vararg names: String) = head.indexOfFirst { h -> names.any { h == it } }.takeIf { it >= 0 }
+            ?: head.indexOfFirst { h -> names.any { h.contains(it) } }
+        val iId = col("id_station", "id"); val iName = col("nom_usuel", "nom")
+        val iLat = col("latitude", "lat"); val iLon = col("longitude", "lon")
+        if (iId < 0 || iLat < 0 || iLon < 0) return emptyList()
+        return lines.drop(1).mapNotNull { line ->
+            val c = line.split(';').map { it.trim().trim('"') }
+            val lat = c.getOrNull(iLat)?.replace(',', '.')?.toDoubleOrNull() ?: return@mapNotNull null
+            val lon = c.getOrNull(iLon)?.replace(',', '.')?.toDoubleOrNull() ?: return@mapNotNull null
+            val id = c.getOrNull(iId)?.padStart(8, '0') ?: return@mapNotNull null
+            Station(id, c.getOrNull(iName)?.let(::prettyName) ?: id, lat, lon)
+        }
+    }
+
+    /** « BORMES LES MIMOSAS » → « Bormes Les Mimosas ». */
+    private fun prettyName(raw: String) = raw.lowercase().split(' ', '-').filter { it.isNotEmpty() }
+        .joinToString(" ") { it.replaceFirstChar(Char::titlecase) }
+
+    /**
+     * GET avec la clé : « clé d'API » du portail (en-tête apikey) ; si refusée, essai comme jeton OAuth.
+     * Renvoie null si la station n'a pas ces données (404, liste vide), lève une erreur si la clé est refusée.
+     */
+    private fun get(context: Context, url: String): String? {
+        val key = key(context)
+        var code = 0
+        for (bearer in listOf(false, true)) {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000; readTimeout = 10000
+                if (bearer) setRequestProperty("Authorization", "Bearer $key") else setRequestProperty("apikey", key)
+                setRequestProperty("Accept", "*/*")
+            }
+            try {
+                code = conn.responseCode
+                if (code in 200..299) return conn.inputStream.bufferedReader().use { it.readText() }
+                if (code == 404 || code == 204 || code == 400) return null
+                if (code != 401 && code != 403) throw java.io.IOException("Météo-France : HTTP $code")
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IllegalStateException(if (code == 401 || code == 403) "clé Météo-France refusée (HTTP $code)" else "Météo-France : HTTP $code")
+    }
+}

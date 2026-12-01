@@ -204,6 +204,26 @@ class MainActivity : Activity() {
                 refresh()
             }
         })
+        label("Clé Météo-France (température mesurée en direct)")
+        add(TextView(this).apply {
+            text = "Facultatif. Avec une clé gratuite de portail-api.meteofrance.fr (API « Données d'observation », " +
+                "type « API Key »), la température vient de la station la plus proche (Bormes, Île du Levant…) " +
+                "et corrige les heures suivantes. La clé reste sur ce téléphone."
+            alpha = 0.7f
+        })
+        val mfKey = EditText(this).apply {
+            setText(Observation.key(this@MainActivity))
+            hint = "Coller la clé ici"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        add(row(mfKey, Button(this).apply {
+            text = "OK"
+            setOnClickListener {
+                Observation.setKey(this@MainActivity, mfKey.text.toString())
+                refresh()
+            }
+        }))
         add(Button(this).apply {
             text = "Ouvrir l'appli complète"
             setOnClickListener { startActivity(Intent(this@MainActivity, AppActivity::class.java)) }
@@ -319,11 +339,27 @@ class MainActivity : Activity() {
                 status.text = when {
                     data == null -> "Impossible de récupérer la prévision : $error"
                     error != null -> "Hors ligne ($error). Dernière prévision : ${data.optString("updated")}"
-                    else -> "${data.optString("place")} : ${MeteoData.tenth(data.optDouble("temp").takeIf { !it.isNaN() })}° ${data.optString("cond")}, " +
-                        "vent ${MeteoData.kmh(data.optDouble("wind"))} km/h (raf. ${MeteoData.kmh(data.optDouble("gust"))}). Mise à jour ${data.optString("updated")}."
+                    else -> {
+                        val d = runCatching { MeteoData.fresh(data) }.getOrDefault(data)
+                        "${d.optString("place")} : ${MeteoData.tenth(d.optDouble("temp").takeIf { !it.isNaN() })}° ${d.optString("cond")}, " +
+                            "vent ${MeteoData.kmh(d.optDouble("wind"))} km/h (raf. ${MeteoData.kmh(d.optDouble("gust"))}). Mise à jour ${d.optString("updated")}." +
+                            obsLine(d)
+                    }
                 }
             }
         }
+    }
+
+    /** État de la mesure en direct, sous la prévision : station, heure, écart avec la prévision, ou l'erreur. */
+    private fun obsLine(d: org.json.JSONObject): String {
+        if (Observation.key(this).isEmpty()) return ""
+        val o = d.optJSONObject("obs")
+        if (o == null) return "\nMesure Météo-France indisponible" + (Observation.lastError(this)?.let { " : $it" } ?: "")
+        val time = runCatching {
+            java.text.SimpleDateFormat("HH'h'mm", java.util.Locale.FRANCE).format(java.util.Date(java.time.Instant.parse(o.getString("time")).toEpochMilli()))
+        }.getOrDefault("")
+        val delta = o.optDouble("delta").takeIf { !it.isNaN() }?.let { " (prévision corrigée de ${if (it > 0) "+" else ""}${MeteoData.tenth(it)}°)" } ?: ""
+        return "\nMesuré à ${o.optString("station")} à $time : ${MeteoData.tenth(o.optDouble("t"))}°$delta"
     }
 
     // --- Petits éléments d'interface ---
