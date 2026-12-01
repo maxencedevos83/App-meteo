@@ -172,7 +172,8 @@ object MeteoData {
             if (c.length() >= 2 && c.getJSONObject(0).optString("t") == hourKey) {
                 val f = java.util.Calendar.getInstance().apply { timeInMillis = now }.get(java.util.Calendar.MINUTE) / 60.0
                 for (k in listOf("temp", "feels")) {
-                    val a = c.getJSONObject(0).optDouble(k), b = c.getJSONObject(1).optDouble(k)
+                    val a = c.getJSONObject(0).optDouble(k)
+                    val b = c.getJSONObject(1).optDouble(k)
                     if (!a.isNaN() && !b.isNaN()) out.put(k, Math.round((a + (b - a) * f) * 10) / 10.0)
                 }
             }
