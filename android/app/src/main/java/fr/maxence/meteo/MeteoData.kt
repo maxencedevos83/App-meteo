@@ -35,6 +35,14 @@ object MeteoData {
      * sinon une prévision calculée sur le téléphone pour la ville où l'on se trouve.
      */
     fun refresh(context: Context): JSONObject? {
+        val data = refreshForecast(context)
+        // Mesure de la station Météo-France proche (si une clé est saisie) : gardée avec la prévision.
+        val withObs = Observation.attach(context, data)
+        if (withObs?.has("obs") == true) prefs(context).edit().putString("json", withObs.toString()).apply()
+        return withObs
+    }
+
+    private fun refreshForecast(context: Context): JSONObject? {
         // Suivi des déplacements (re)programmé à chaque passage : il ne survit pas à un redémarrage du téléphone.
         Position.watch(context)
         val here = if (Position.follow(context)) Position.current(context) else null
@@ -135,6 +143,7 @@ object MeteoData {
         out.put("isDay", isDayNow)
         val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:00", java.util.Locale.ROOT)
         val hourKey = fmt.format(java.util.Date(now))
+        correct(out, now)
         val chart = out.optJSONArray("chart")
         val idx = if (chart == null) -1 else (0 until chart.length()).firstOrNull { chart.getJSONObject(it).optString("t") >= hourKey } ?: -1
         if (chart != null && idx > 0) {
@@ -193,6 +202,48 @@ object MeteoData {
             }
         }
         return out
+    }
+
+    /** Au-delà, l'écart mesuré − prévu ne dit plus rien de la suite. */
+    private const val FADE_HOURS = 6.0
+
+    /**
+     * Mesure de la station proche : la courbe horaire est recalée sur la température mesurée.
+     * Écart complet jusqu'à l'heure de la mesure, puis effacé linéairement en [FADE_HOURS] heures.
+     * Exemple : prévu 13,0° à 14h06, mesuré 14,5° → +1,5° à 14h, +1,2° à 15h… plus rien à 20h.
+     */
+    fun correct(out: JSONObject, now: Long) {
+        val obs = out.optJSONObject("obs") ?: return
+        val chart = out.optJSONArray("chart") ?: return
+        val obsMs = runCatching { java.time.Instant.parse(obs.getString("time")).toEpochMilli() }.getOrNull() ?: return
+        val measured = obs.optDouble("t").takeIf { !it.isNaN() } ?: return
+        if (now - obsMs > Observation.MAX_AGE_MS || obsMs - now > 15 * 60_000) { out.remove("obs"); return }
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:00", java.util.Locale.ROOT)
+        val pts = (0 until chart.length()).mapNotNull { i ->
+            val h = chart.getJSONObject(i)
+            val ms = runCatching { fmt.parse(h.optString("t"))!!.time }.getOrNull() ?: return@mapNotNull null
+            Triple(h, ms, h.optDouble("temp").takeIf { !it.isNaN() })
+        }
+        // Température prévue à l'instant de la mesure (interpolée entre les deux heures qui l'encadrent).
+        val after = pts.indexOfFirst { it.second >= obsMs }
+        val forecast = when {
+            after < 0 -> return
+            after == 0 || pts[after].second == obsMs -> pts[after].third
+            else -> {
+                val (_, ma, ta) = pts[after - 1]; val (_, mb, tb) = pts[after]
+                if (ta == null || tb == null) null else ta + (tb - ta) * (obsMs - ma).toDouble() / (mb - ma)
+            }
+        } ?: return
+        val delta = (measured - forecast).coerceIn(-6.0, 6.0)
+        for ((h, ms, t) in pts) {
+            val lead = (ms - obsMs) / 3_600_000.0
+            val w = if (lead <= 0) 1.0 else (1 - lead / FADE_HOURS).coerceAtLeast(0.0)
+            if (w == 0.0) break
+            if (t != null) h.put("temp", Math.round((t + delta * w) * 10) / 10.0)
+            val feels = h.optDouble("feels")
+            if (!feels.isNaN()) h.put("feels", Math.round((feels + delta * w) * 10) / 10.0)
+        }
+        obs.put("delta", Math.round(delta * 10) / 10.0)
     }
 
     /** Température au dixième, virgule française : 14.3 → « 14,3 ». */

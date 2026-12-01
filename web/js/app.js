@@ -1,6 +1,6 @@
 import { codeEmoji, codeLabel, dirLabel, kmh, KMH, localKey } from './ensemble.js';
 import { fetchAllOpenMeteo, fetchEnsemblePop, fetchNowcast, fetchMarine, fetchAgri, geocode, reverseGeocode, distanceKm } from './sources.js';
-import { buildForecast, freshen, nowValue, tenth } from './forecast.js';
+import { buildForecast, freshen, nowValue, tenth, applyObservation } from './forecast.js';
 import { skyDay } from './astro.js';
 import { buildAlerts, dayWord } from './alerts.js';
 import { startScene, skyKind } from './scene.js';
@@ -19,6 +19,20 @@ const store = {
 };
 
 let current = null;
+let raw = null;
+
+// Dernière mesure de la station Météo-France proche, gardée par l'appli Android (null sur le site).
+function readObservation() {
+  try { return JSON.parse(window.MeteoApp?.observation?.() || 'null'); } catch { return null; }
+}
+// L'appli Android prévient quand une nouvelle mesure est arrivée.
+window.onObservation = () => {
+  if (!raw) return;
+  const fc = applyObservation(raw, readObservation());
+  if (fc === current) return;
+  current = fc;
+  render(fc);
+};
 
 // ---------- Chargement ----------
 
@@ -129,6 +143,9 @@ async function load() {
     }
     // Recalée sur l'heure actuelle si la dernière mise à jour du serveur date un peu.
     fc = freshen(fc);
+    raw = fc;
+    // Température mesurée par la station proche (appli Android avec une clé Météo-France).
+    fc = applyObservation(fc, readObservation());
     current = fc;
     render(fc);
   } catch (e) {
@@ -191,6 +208,7 @@ function renderHero(fc) {
       <div>
         <div class="hero-cond">${codeLabel(h.code, h.isDay)}</div>
         <div class="hero-temp">${heroTemp(nowValue(fc, 'temp'))}</div>
+        ${fc.obs ? `<div class="hero-obs" title="Température mesurée par la station Météo-France">Mesurée ${fc.obs.localTime.slice(11, 13)}h${fc.obs.localTime.slice(14, 16)} · ${esc(fc.obs.station)}</div>` : ''}
         <div class="hero-sub"><span>Ressenti <b>${r0(nowValue(fc, 'feels'))}°</b></span><span>↓ <b>${r0(d.min)}°</b> &nbsp;↑ <b>${r0(d.max)}°</b></span></div>
       </div>
       <div class="hero-icon" aria-label="${codeLabel(h.code, h.isDay)}">${['clear', 'partly'].includes(skyKind(h.code)) ? '' : codeEmoji(h.code, h.isDay)}</div>

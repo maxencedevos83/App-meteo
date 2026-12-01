@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { combine, daily, deriveCode, leadFactor, MODELS, windguruPrior, WINDGURU_GROUP_PRIOR } from '../web/js/ensemble.js';
 import { fetchAllOpenMeteo } from '../web/js/sources.js';
-import { buildForecast, buildWidget, nowValue, rainNextHour, tenth } from '../web/js/forecast.js';
+import { applyObservation, buildForecast, buildWidget, nowValue, rainNextHour, tenth } from '../web/js/forecast.js';
 import { parseForecast } from '../scripts/windguru.mjs';
 import { archiveRun, computeSkill, mergeObs } from '../scripts/verify.mjs';
 
@@ -185,4 +185,26 @@ test('température au dixième, interpolée dans l\'heure', () => {
   assert.equal(tenth(-0.44), '-0,4');
   assert.equal(tenth(15), '15,0');
   assert.equal(tenth(null), '–');
+});
+
+test('mesure de la station : courbe recalée, écart effacé en 6 h', () => {
+  // Paris en hiver = UTC+1 : 13:06Z = 14h06 locale.
+  const hours = Array.from({ length: 10 }, (_, i) => ({ time: `2026-12-01T${String(14 + i).padStart(2, '0')}:00`, temp: 13 + i * 0.6, feels: 12 }));
+  const fc = { latitude: 43.1375, longitude: 6.3683, timezone: 'Europe/Paris', now: '2026-12-01T14:20', hours };
+  const obs = { t: 14.6, time: '2026-12-01T13:06:00Z', station: 'Bormes Les Mimosas', lat: 43.15, lon: 6.34 };
+  const now = new Date('2026-12-01T13:20:00Z');
+  const out = applyObservation(fc, obs, now);
+  // Prévu à 14h06 : 13 + 0.1 × 0.6 = 13.06 → écart +1.54.
+  assert.equal(out.obs.delta, 1.5);
+  assert.equal(out.obs.localTime, '2026-12-01T14:06');
+  assert.equal(out.hours[0].temp, 14.5); // avant la mesure : écart complet
+  assert.ok(Math.abs(out.hours[1].temp - (13.6 + 1.54 * (1 - 0.9 / 6))) < 0.06);
+  assert.equal(out.hours[7].temp, hours[7].temp); // 21h : plus de correction
+  assert.equal(out.hours[1].feels, Math.round((12 + 1.54 * (1 - 0.9 / 6)) * 10) / 10);
+  // « Maintenant » (14h20) ≈ la mesure plus la tendance prévue.
+  assert.ok(Math.abs(nowValue(out) - 14.7) < 0.1);
+  // Mesure trop vieille, trop loin, ou absente : prévision inchangée.
+  assert.equal(applyObservation(fc, obs, new Date('2026-12-01T15:00:00Z')), fc);
+  assert.equal(applyObservation(fc, { ...obs, lat: 43.5 }, now), fc);
+  assert.equal(applyObservation(fc, null, now), fc);
 });

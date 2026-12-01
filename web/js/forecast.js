@@ -1,5 +1,5 @@
 // Assemble la prévision finale (appli) et le résumé compact (widgets).
-import { combine, daily, codeLabel, codeEmoji, dirLabel, localKey, kmh } from './ensemble.js';
+import { combine, daily, codeLabel, codeEmoji, dirLabel, localKey, kmh, hoursBetween } from './ensemble.js';
 import { buildActivities, hasSeaData } from './activities.js';
 import { skyDay } from './astro.js';
 import { mountainSources, applyRainSnow, mountainDays, mountainActivityOptions } from './mountain.js';
@@ -115,6 +115,44 @@ export function freshen(fc, now = new Date()) {
     rain: now - Date.parse(fc.generatedAt) < 3600000 ? fc.rain : { text: null, slots: [] },
     activities: (fc.activities || []).map((a) => ({ ...a, scores: a.scores.slice(skip), windows: a.windows.filter((w) => w.end >= hourKey) })),
   };
+}
+
+// Mesure d'une station proche (API Météo-France d'observations, lue par l'appli Android) :
+// la courbe est recalée sur la température mesurée, écart complet jusqu'à l'heure de la mesure,
+// puis effacé linéairement en 6 h. Même règle que MeteoData.correct côté widget.
+export const OBS_MAX_AGE_MIN = 90;
+const OBS_MAX_KM = 15;
+const OBS_FADE_H = 6;
+const km = (a, b) => {
+  const R = 6371, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+};
+
+export function applyObservation(fc, obs, now = new Date()) {
+  if (!obs || obs.t == null || !obs.time || !fc?.hours?.length) return fc;
+  const at = Date.parse(obs.time);
+  if (!Number.isFinite(at) || now - at > OBS_MAX_AGE_MIN * 60000 || at - now > 15 * 60000) return fc;
+  if (km({ lat: fc.latitude, lon: fc.longitude }, obs) > OBS_MAX_KM) return fc;
+  const key = localKey(new Date(at), fc.timezone);
+  const i = fc.hours.findIndex((h) => h.time >= key);
+  if (i < 0) return fc;
+  let forecast = fc.hours[i].temp;
+  if (i > 0 && fc.hours[i].time > key) {
+    const a = fc.hours[i - 1], b = fc.hours[i];
+    if (a.temp == null || b.temp == null) return fc;
+    forecast = a.temp + (b.temp - a.temp) * (hoursBetween(a.time, key) / hoursBetween(a.time, b.time));
+  }
+  if (forecast == null) return fc;
+  const delta = Math.max(-6, Math.min(6, obs.t - forecast));
+  const hours = fc.hours.map((h) => {
+    const lead = hoursBetween(key, h.time);
+    const w = lead <= 0 ? 1 : Math.max(0, 1 - lead / OBS_FADE_H);
+    if (!w) return h;
+    return { ...h, temp: h.temp == null ? h.temp : r1(h.temp + delta * w), feels: h.feels == null ? h.feels : r1(h.feels + delta * w) };
+  });
+  return { ...fc, hours, obs: { ...obs, delta: r1(delta), localTime: key } };
 }
 
 // Température « maintenant » au dixième : les valeurs horaires sont celles de l'heure pile,
