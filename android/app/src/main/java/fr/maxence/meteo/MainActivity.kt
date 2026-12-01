@@ -319,7 +319,7 @@ class MainActivity : Activity() {
                 status.text = when {
                     data == null -> "Impossible de récupérer la prévision : $error"
                     error != null -> "Hors ligne ($error). Dernière prévision : ${data.optString("updated")}"
-                    else -> "${data.optString("place")} : ${data.optString("temp")}° ${data.optString("cond")}, " +
+                    else -> "${data.optString("place")} : ${MeteoData.tenth(data.optDouble("temp").takeIf { !it.isNaN() })}° ${data.optString("cond")}, " +
                         "vent ${MeteoData.kmh(data.optDouble("wind"))} km/h (raf. ${MeteoData.kmh(data.optDouble("gust"))}). Mise à jour ${data.optString("updated")}."
                 }
             }

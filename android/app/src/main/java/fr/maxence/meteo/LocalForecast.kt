@@ -109,7 +109,7 @@ object LocalForecast {
         out.put("lon", lon)
         val clock = Calendar.getInstance()
         out.put("updated", String.format(Locale.ROOT, "%dh%02d", clock.get(Calendar.HOUR_OF_DAY), clock.get(Calendar.MINUTE)))
-        out.put("temp", cur.temp?.roundToInt())
+        out.put("temp", cur.temp?.let { (it * 10).roundToInt() / 10.0 })
         out.put("feels", cur.feels?.roundToInt())
         out.put("code", cur.code)
         out.put("isDay", cur.isDay)
