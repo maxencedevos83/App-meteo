@@ -18,6 +18,7 @@ import java.net.URL
 object Observation {
     private const val PREFS = "meteo"
     private const val API = "https://public-api.meteofrance.fr/public/DPObs/v1/"
+    private const val PAQUET = "https://public-api.meteofrance.fr/public/DPPaquetObs/v1/"
     private const val MAX_KM = 15.0
     private const val MIN_INTERVAL_MS = 6 * 60_000L
     private const val LIST_TTL_MS = 7 * 24 * 3_600_000L
@@ -68,26 +69,68 @@ object Observation {
         // Pas plus d'une mesure toutes les 6 minutes (rythme des mesures) pour le même endroit.
         if (last != null && System.currentTimeMillis() - p.getLong("obsAt", 0) < MIN_INTERVAL_MS &&
             LocalForecast.distanceKm(lat, lon, last.optDouble("forLat"), last.optDouble("forLon")) < 1.0) return last
-        val candidates = stations(context)
+        val list = stations(context)
+        val candidates = list
             .map { it to LocalForecast.distanceKm(lat, lon, it.lat, it.lon) }
             .filter { it.second <= MAX_KM }
             .sortedBy { it.second }
             .take(3)
+        // 1. API ciblée « Données d'observation » (DPObs) : station par station.
+        var error: Throwable? = null
         for ((s, km) in candidates) {
-            val m = latest(context, s.id, "infrahoraire-6m") ?: latest(context, s.id, "horaire") ?: continue
-            val out = JSONObject()
-                .put("t", Math.round((m.getDouble("t") - 273.15) * 10) / 10.0)
-                .put("time", m.getString("validity_time"))
-                .put("station", s.name).put("id", s.id)
-                .put("km", Math.round(km * 10) / 10.0)
-                .put("lat", s.lat).put("lon", s.lon)
-                .put("forLat", lat).put("forLon", lon)
-            Log.i("Meteo", "Mesure Météo-France : ${s.name} (${out.optDouble("km")} km) ${out.optDouble("t")}° à ${out.optString("time")}")
-            p.edit().putString("obs", out.toString()).putLong("obsAt", System.currentTimeMillis()).remove("obsError").apply()
-            return out
+            val m = try {
+                latest(context, s.id, "infrahoraire-6m") ?: latest(context, s.id, "horaire")
+            } catch (e: Exception) { error = e; break } ?: continue
+            return save(context, m, s, km, lat, lon)
         }
-        if (candidates.isEmpty()) throw IllegalStateException("aucune station Météo-France à moins de ${MAX_KM.toInt()} km")
+        // 2. API « Paquet observations » (DPPaquetObs) : toutes les stations d'un département d'un coup.
+        //    Une clé peut n'être abonnée qu'à l'une des deux API.
+        val depts = candidates.map { it.first.id.take(2) }.distinct().ifEmpty { listOf("83").takeIf { LocalForecast.distanceKm(lat, lon, FALLBACK.lat, FALLBACK.lon) < 60 } ?: emptyList() }
+        val records = try { paquet(context, depts) } catch (e: Exception) { error = error ?: e; emptyList() }
+        val best = records
+            .groupBy { it.optString("geo_id_insee").padStart(8, '0') }
+            .mapNotNull { (id, rs) ->
+                val m = rs.maxByOrNull { it.getString("validity_time") } ?: return@mapNotNull null
+                val known = list.firstOrNull { it.id == id } ?: FALLBACK.takeIf { it.id == id }
+                val sLat = m.optDouble("lat").takeIf { !it.isNaN() } ?: known?.lat ?: return@mapNotNull null
+                val sLon = m.optDouble("lon").takeIf { !it.isNaN() } ?: known?.lon ?: return@mapNotNull null
+                val st = Station(id, known?.name ?: "station $id", sLat, sLon)
+                Triple(m, st, LocalForecast.distanceKm(lat, lon, sLat, sLon))
+            }
+            .filter { it.third <= MAX_KM }
+            .minByOrNull { it.third }
+        if (best != null) return save(context, best.first, best.second, best.third, lat, lon)
+        error?.let { throw it }
+        if (candidates.isEmpty() && records.isEmpty()) throw IllegalStateException("aucune station Météo-France à moins de ${MAX_KM.toInt()} km")
         throw IllegalStateException("aucune mesure récente des stations proches")
+    }
+
+    private fun save(context: Context, m: JSONObject, s: Station, km: Double, lat: Double, lon: Double): JSONObject {
+        val out = JSONObject()
+            .put("t", Math.round((m.getDouble("t") - 273.15) * 10) / 10.0)
+            .put("time", m.getString("validity_time"))
+            .put("station", s.name).put("id", s.id)
+            .put("km", Math.round(km * 10) / 10.0)
+            .put("lat", s.lat).put("lon", s.lon)
+            .put("forLat", lat).put("forLon", lon)
+        Log.i("Meteo", "Mesure Météo-France : ${s.name} (${out.optDouble("km")} km) ${out.optDouble("t")}° à ${out.optString("time")}")
+        prefs(context).edit().putString("obs", out.toString()).putLong("obsAt", System.currentTimeMillis()).remove("obsError").apply()
+        return out
+    }
+
+    /** Mesures 6 min (à défaut horaires) des stations des départements donnés, avec une température. */
+    private fun paquet(context: Context, depts: List<String>): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        for (d in depts) for (kind in listOf("infrahoraire-6m", "horaire")) {
+            // Nom du paramètre selon les versions de la documentation : on essaie les deux graphies.
+            val body = get(context, "${PAQUET}paquet/$kind?id-departement=$d&format=json")
+                ?: get(context, "${PAQUET}paquet/$kind?id_departement=$d&format=json") ?: continue
+            val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
+            val rs = (0 until arr.length()).map { arr.getJSONObject(it) }
+                .filter { it.has("t") && !it.isNull("t") && it.has("validity_time") && it.has("geo_id_insee") }
+            if (rs.isNotEmpty()) { out += rs; break }
+        }
+        return out
     }
 
     /** Dernière mesure de température d'une station, ou null si elle n'en publie pas. */
