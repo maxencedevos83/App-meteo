@@ -34,10 +34,25 @@ export function rainNextHour(minutely, nowKey) {
 
 // sources : modèles Open-Meteo + Windguru, déjà normalisés.
 // mountain : lieu montagneux (mountain.js, buildMountain), sinon null.
-export function buildForecast({ config, sources, ensemblePop = {}, nowcast = null, marine = null, mountain = null, skill = {}, scores = null, errors = [], now = new Date() }) {
+// Correction jour/nuit (voir diurnalBias dans scripts/verify.mjs) : celle du ciel prévu si on la connaît.
+export function diurnalFix(diurnal, time, cloud) {
+  if (!diurnal) return 0;
+  const h = +time.slice(11, 13);
+  const regime = cloud == null ? null : diurnal[cloud < 40 ? 'clear' : 'cloudy']?.[h];
+  return regime ?? diurnal.all?.[h] ?? 0;
+}
+
+export function buildForecast({ config, sources, ensemblePop = {}, nowcast = null, marine = null, mountain = null, skill = {}, scores = null, errors = [], now = new Date(), diurnal = null }) {
   const nowKey = localKey(now, config.timezone);
   // En montagne, les modèles à maille fine (AROME) pèsent davantage, puis la limite pluie-neige décide pluie ou neige.
   const { hours, weights } = combine(mountain ? mountainSources(sources) : sources, { now: nowKey, skill, ensemblePop });
+  // Écart jour/nuit mesuré au lieu : les températures sont recalées avant de calculer mini et maxi du jour.
+  for (const h of hours) {
+    const fix = diurnalFix(diurnal, h.time, h.cloud);
+    h.tempFix = fix;
+    if (fix && h.temp != null) h.temp -= fix;
+    if (fix && h.feels != null) h.feels -= fix;
+  }
   if (mountain) applyRainSnow(hours, mountain);
   const days = daily(hours);
   // Soleil et lune calculés pour le lieu (sans dépendre d'un service).
@@ -77,7 +92,7 @@ export function buildForecast({ config, sources, ensemblePop = {}, nowcast = nul
     now: nowKey,
     rain: rainNextHour(nowcast?.minutely, nowKey),
     hours: hours.map((h) => ({
-      time: h.time, temp: r1(h.temp), feels: r1(h.feels), tempSpread: r1(h.tempSpread),
+      time: h.time, temp: r1(h.temp), feels: r1(h.feels), tempSpread: r1(h.tempSpread), tempFix: h.tempFix || 0,
       precip: r1(h.precip), pop: h.pop == null ? null : r0(h.pop * 100), wind: r0(h.wind), gust: r0(h.gust),
       windSpread: r1(h.windSpread), dir: r0(h.dir), cloud: r0(h.cloud), rh: r0(h.rh), pressure: r0(h.pressure),
       code: h.code, isDay: h.isDay, confidence: h.confidence, n: h.n,
