@@ -10,9 +10,12 @@ const FULL_PAIRS = 150;
 const MIN_SECTOR_PAIRS = 24;
 const WET = 0.2;             // mm/h : seuil « il pleut »
 export const BLEND_ID = '_blend';
+// Prévision combinée avant la correction jour/nuit : c'est elle qui sert à mesurer cette correction
+// (mesurée sur la prévision déjà corrigée, elle s'annulerait d'elle-même d'une mise à jour à l'autre).
+export const RAW_BLEND_ID = '_blendraw';
 
-// Valeurs archivées par heure : [température, vent, rafales, pluie, direction].
-const T = 0, W = 1, G = 2, P = 3, D = 4;
+// Valeurs archivées par heure : [température, vent, rafales, pluie, direction] (+ nébulosité pour la combinaison brute).
+const T = 0, W = 1, G = 2, P = 3, D = 4, C = 5;
 
 export async function fetchMetar(station, timeZone) {
   const res = await fetch(`https://aviationweather.gov/api/data/metar?ids=${station}&format=json&hours=36`, { headers: { 'User-Agent': 'app-meteo (github.com/maxencedevos83/App-meteo)' } });
@@ -66,6 +69,7 @@ export function archiveRun(state, sources, nowKey, extra = []) {
       const lead = hoursBetween(start, t);
       if (lead < 1 || lead > ARCHIVE_LEAD_H) return;
       const v = [s.data.temp?.[i], s.data.wind?.[i], s.data.gust?.[i], s.data.precip?.[i], s.data.dir?.[i]].map(round1);
+      if (s.id === RAW_BLEND_ID) v.push(round1(s.data.cloud?.[i]));
       if (v.some((x) => x != null)) m[t] = v;
     });
     if (Object.keys(m).length) models[s.id] = m;
@@ -128,7 +132,7 @@ export function computeSkill(state) {
   // Les corrections montent en puissance avec le nombre de comparaisons et restent modérées,
   // car les stations ne sont pas exactement au point prévu.
   const skill = {};
-  const models = Object.entries(scores).filter(([id]) => id !== BLEND_ID);
+  const models = Object.entries(scores).filter(([id]) => id !== BLEND_ID && id !== RAW_BLEND_ID);
   const errorOf = { temp: (s) => s.temp?.mae, wind: (s) => s.wind?.mae, precip: (s) => (s.precip ? 1 - s.precip.accuracy + 0.05 : undefined) };
   for (const key of ['temp', 'wind', 'precip']) {
     const ok = models.filter(([, s]) => s[key]?.n >= MIN_PAIRS);
@@ -162,6 +166,44 @@ export function computeSkill(state) {
     (skill[id] ||= {}).sectors = sectors;
   }
   return { scores, skill };
+}
+
+// Écart jour/nuit de la prévision combinée : les modèles lissent le relief et la côte, et se trompent
+// différemment selon l'heure (au Lavandou : nuits claires annoncées 1,5 à 2 ° trop chaudes, après-midi
+// un peu trop fraîches). Biais moyen prévu − observé par heure de la journée, lissé sur ±1 h,
+// et à part par ciel dégagé ou couvert quand assez d'exemples (la nuit claire refroidit bien plus).
+// Rendu : { all: [24], clear: [24], cloudy: [24] } en °C à retrancher (null là où trop peu d'exemples).
+export const CLEAR_SKY = 40;          // % de nuages : en dessous, ciel dégagé
+const DIURNAL_FULL = 40;              // paires (pondérées) pour une correction complète
+const DIURNAL_MIN = 16;
+const DIURNAL_SHARE = 0.85;           // part de l'écart corrigée : les stations ne sont pas exactement au lieu
+
+export function diurnalBias(state) {
+  const acc = { all: [], clear: [], cloudy: [] };
+  for (const k of Object.keys(acc)) acc[k] = Array.from({ length: 24 }, () => []);
+  for (const run of state.runs || []) {
+    // Avant l'archivage de la combinaison brute, la combinaison archivée n'était pas encore corrigée.
+    const series = run.models[RAW_BLEND_ID] || run.models[BLEND_ID];
+    if (!series) continue;
+    for (const [time, v] of Object.entries(series)) {
+      const o = state.obs?.[time];
+      if (v[T] == null || o?.t == null) continue;
+      const h = +time.slice(11, 13), e = v[T] - o.t;
+      acc.all[h].push(e);
+      if (v[C] != null) acc[v[C] < CLEAR_SKY ? 'clear' : 'cloudy'][h].push(e);
+    }
+  }
+  const out = {};
+  for (const [k, byHour] of Object.entries(acc)) {
+    out[k] = byHour.map((_, h) => {
+      let s = 0, n = 0;
+      for (const [dh, w] of [[-1, 1], [0, 2], [1, 1]]) for (const e of byHour[(h + dh + 24) % 24]) { s += e * w; n += w; }
+      if (n < DIURNAL_MIN) return null;
+      const bias = Math.max(-3, Math.min(3, s / n));
+      return Math.round(bias * DIURNAL_SHARE * Math.min(1, n / DIURNAL_FULL) * 10) / 10;
+    });
+  }
+  return out;
 }
 
 // Prévu (combinaison de l'appli, 3 à 12 h avant) contre observé, sur les dernières heures.

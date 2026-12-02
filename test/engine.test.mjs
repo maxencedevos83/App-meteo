@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { combine, daily, deriveCode, leadFactor, MODELS, windguruPrior, WINDGURU_GROUP_PRIOR } from '../web/js/ensemble.js';
 import { fetchAllOpenMeteo } from '../web/js/sources.js';
-import { applyObservation, buildForecast, buildWidget, nowValue, rainNextHour, tenth } from '../web/js/forecast.js';
+import { applyObservation, buildForecast, buildWidget, diurnalFix, nowValue, rainNextHour, tenth } from '../web/js/forecast.js';
 import { parseForecast } from '../scripts/windguru.mjs';
-import { archiveRun, computeSkill, mergeObs } from '../scripts/verify.mjs';
+import { archiveRun, computeSkill, diurnalBias, mergeObs } from '../scripts/verify.mjs';
 
 const hoursFrom = (start, n) => Array.from({ length: n }, (_, i) => new Date(Date.parse(start + ':00Z') + i * 3600000).toISOString().slice(0, 16));
 
@@ -207,4 +207,35 @@ test('mesure de la station : courbe recalée, écart effacé en 6 h', () => {
   assert.equal(applyObservation(fc, obs, new Date('2026-12-01T15:00:00Z')), fc);
   assert.equal(applyObservation(fc, { ...obs, lat: 43.5 }, now), fc);
   assert.equal(applyObservation(fc, null, now), fc);
+});
+
+test('correction jour/nuit : nuits trop chaudes refroidies, combinaison brute privilégiée', () => {
+  const runs = [], obs = {};
+  for (let d = 1; d <= 9; d++) {
+    const day = `2026-11-0${d}`;
+    const models = { _blend: {}, _blendraw: {} };
+    for (let h = 0; h < 24; h++) {
+      const t = `${day}T${String(h).padStart(2, '0')}:00`;
+      const night = h < 8 || h >= 20;
+      obs[t] = { t: night ? 5 : 14 };
+      // Brute : 2 ° trop chaude la nuit (1 ° de plus par ciel clair) ; « corrigée » : déjà juste.
+      models._blendraw[t] = [night ? 7 + (d % 2) : 14, 0, 0, 0, 0, d % 2 ? 10 : 90];
+      models._blend[t] = [night ? 5 : 14, 0, 0, 0, 0];
+    }
+    runs.push({ issued: `${day}T00:00`, models });
+  }
+  const dz = diurnalBias({ runs, obs });
+  assert.ok(dz.all[3] > 1.5 && dz.all[3] < 2.6, `nuit ${dz.all[3]}`);
+  assert.equal(dz.all[13], 0);
+  assert.ok(dz.clear[3] > dz.cloudy[3]);
+  assert.equal(diurnalFix(dz, '2026-12-02T03:00', 10), dz.clear[3]);
+  assert.equal(diurnalFix(dz, '2026-12-02T03:00', null), dz.all[3]);
+  assert.equal(diurnalFix(null, '2026-12-02T03:00', 10), 0);
+  // Appliquée par buildForecast avant mini/maxi du jour, et gardée pour l'archivage de la brute.
+  const times = Array.from({ length: 48 }, (_, i) => new Date(Date.parse('2026-10-25T00:00:00Z') + i * 3600000).toISOString().slice(0, 16));
+  const s = { id: 'a', label: 'A', provider: 'X', prior: 1, times, data: { temp: times.map(() => 10), cloud: times.map(() => 0) } };
+  const fc = buildForecast({ config: { place: 'T', latitude: 43.1, longitude: 6.4, timezone: 'UTC' }, sources: [s], now: new Date('2026-10-25T00:00:00Z'), diurnal: dz });
+  const h3 = fc.hours.find((h) => h.time.endsWith('T03:00'));
+  assert.equal(h3.tempFix, dz.clear[3]);
+  assert.equal(h3.temp, Math.round((10 - dz.clear[3]) * 10) / 10);
 });

@@ -7,7 +7,7 @@ import { localKey } from '../web/js/ensemble.js';
 import { fetchAllOpenMeteo, fetchEnsemblePop, fetchNowcast, fetchMarine } from '../web/js/sources.js';
 import { buildForecast, buildWidget } from '../web/js/forecast.js';
 import { fetchWindguru } from './windguru.mjs';
-import { fetchMetar, mergeObs, archiveRun, computeSkill, history, BLEND_ID } from './verify.mjs';
+import { fetchMetar, mergeObs, archiveRun, computeSkill, history, diurnalBias, BLEND_ID, RAW_BLEND_ID } from './verify.mjs';
 import { fetchStationObs } from './stations.mjs';
 import { fetchVigilance } from './vigilance.mjs';
 import { fetchMeteocatObs } from './meteocat.mjs';
@@ -77,6 +77,7 @@ async function run(config, outDir, stateDir) {
   const mc = config.meteocat ? await fetchMeteocatObs(config, state, now).catch(soft('Stations Meteocat')) : null;
   if (mc?.obs) mergeObs(state, mc.obs, nowKey, { priority: true });
   const { scores, skill } = computeSkill(state);
+  const diurnal = diurnalBias(state);
 
   const fix = (x, d = 2) => (x == null ? null : +x.toFixed(d));
   const scoreOf = (id, label) => {
@@ -94,7 +95,7 @@ async function run(config, outDir, stateDir) {
   const scoreList = sources.map((s) => scoreOf(s.id, s.label));
 
   const fc = buildForecast({
-    config, sources, ensemblePop: ensemblePop || {}, nowcast, marine, mountain, skill, errors, now,
+    config, sources, ensemblePop: ensemblePop || {}, nowcast, marine, mountain, skill, errors, now, diurnal,
     scores: {
       station: config.metar,
       stations: (config.meteocat ? state.mc?.stations : state.mf?.stations) || [],
@@ -112,7 +113,12 @@ async function run(config, outDir, stateDir) {
     temp: fc.hours.map((h) => h.temp), wind: fc.hours.map((h) => h.wind), gust: fc.hours.map((h) => h.gust),
     precip: fc.hours.map((h) => h.precip), dir: fc.hours.map((h) => h.dir),
   } };
-  archiveRun(state, sources, nowKey, [blend]);
+  // Et la combinaison avant correction jour/nuit, avec la nébulosité, pour mesurer cette correction.
+  const raw = { id: RAW_BLEND_ID, times: blend.times, data: {
+    ...blend.data, temp: fc.hours.map((h) => (h.temp == null ? null : h.temp + (h.tempFix || 0))), cloud: fc.hours.map((h) => h.cloud),
+  } };
+  archiveRun(state, sources, nowKey, [blend, raw]);
+  console.log(`Correction jour/nuit (°C retranchés, 0h→23h) : ${diurnal.all.map((x) => x ?? '·').join(' ')}`);
   if (wg) fc.windguru = { spotId: wg.spotId, spotName: wg.spotName, models: wg.sources.length };
   fc.vigilance = vigilance;
   fc.alerts = buildAlerts(fc, { gustKn: config.alerts?.gustKn ?? 30, sessionMin: config.alerts?.sessionMin ?? 75, vigilance: vigilance || [] });
