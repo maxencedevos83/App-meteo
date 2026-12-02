@@ -217,6 +217,9 @@ class AppActivity : Activity() {
     }
 
     inner class Bridge {
+        private var measuring = false
+        private var nextMeasure: DoubleArray? = null
+
         @JavascriptInterface
         fun openSettings() {
             runOnUiThread { startActivity(Intent(this@AppActivity, MainActivity::class.java)) }
@@ -242,6 +245,32 @@ class AppActivity : Activity() {
         @JavascriptInterface
         fun observation(): String? =
             if (Observation.key(applicationContext).isEmpty()) null else Observation.cached(applicationContext)?.toString()
+
+        /** Mesure gardée de la station la plus proche d'un lieu (widget ou ville favorite), JSON ou null. */
+        @JavascriptInterface
+        fun observationNear(lat: Double, lon: Double): String? = Observation.near(applicationContext, lat, lon)?.toString()
+
+        /**
+         * Demande la mesure de la station proche du lieu affiché (ville favorite…), en arrière-plan ;
+         * la page est prévenue à l'arrivée et la lit avec [observationNear].
+         */
+        @JavascriptInterface
+        fun measure(lat: Double, lon: Double) {
+            val ctx = applicationContext
+            if (Observation.key(ctx).isEmpty()) return
+            // Une seule demande à la fois ; si l'on change encore de ville entre-temps, seule la dernière compte.
+            synchronized(this) {
+                nextMeasure = doubleArrayOf(lat, lon)
+                if (measuring) return
+                measuring = true
+            }
+            thread {
+                while (true) {
+                    val p = synchronized(this) { nextMeasure.also { nextMeasure = null } ?: run { measuring = false; null } } ?: break
+                    if (Observation.measure(ctx, p[0], p[1]) != null) runOnUiThread { runCatching { web.evaluateJavascript("window.onObservation && window.onObservation()", null) } }
+                }
+            }
+        }
 
         /** Appelé par la page une fois la prévision affichée (sert aussi à l'essai sur émulateur). */
         @JavascriptInterface

@@ -30,17 +30,45 @@ object Observation {
 
     class Station(val id: String, val name: String, val lat: Double, val lon: Double)
 
+    /** Mesure du lieu du widget (position du téléphone ou lieu principal). */
+    private const val MAIN = "obs"
+    /** Mesure du lieu affiché dans l'appli quand ce n'est pas celui du widget (ville favorite, autre ville). */
+    private const val PLACE = "obsPlace"
+
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun key(context: Context): String = prefs(context).getString("mfKey", "")!!.trim()
 
     fun setKey(context: Context, key: String) {
-        prefs(context).edit().putString("mfKey", key.trim()).remove("obs").remove("obsAt").remove("obsError").apply()
+        prefs(context).edit().putString("mfKey", key.trim()).remove(MAIN).remove("${MAIN}At").remove(PLACE).remove("${PLACE}At").remove("obsError").apply()
     }
 
     /** Dernière mesure connue (JSON : t en °C, time en ISO UTC, station, km), ou null. */
-    fun cached(context: Context): JSONObject? =
-        prefs(context).getString("obs", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+    fun cached(context: Context, slot: String = MAIN): JSONObject? =
+        prefs(context).getString(slot, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    /**
+     * Mesure gardée la plus utile pour un lieu : celle de la station la plus proche de lui (15 km au plus),
+     * qu'elle ait été relevée pour le widget ou pour une ville favorite. Null sans clé ou sans station proche.
+     */
+    fun near(context: Context, lat: Double, lon: Double): JSONObject? {
+        if (key(context).isEmpty()) return null
+        return listOf(MAIN, PLACE).mapNotNull { cached(context, it) }
+            .map { it to LocalForecast.distanceKm(lat, lon, it.optDouble("lat"), it.optDouble("lon")) }
+            .filter { it.second <= MAX_KM }
+            .minByOrNull { it.second }?.first
+    }
+
+    /**
+     * Mesure pour un lieu choisi dans l'appli (ville favorite…), gardée à part de celle du widget
+     * pour ne pas la remplacer. Réseau : hors du fil principal. Null sans clé ou sans station à 15 km.
+     */
+    fun measure(context: Context, lat: Double, lon: Double): JSONObject? {
+        if (key(context).isEmpty() || lat.isNaN() || lon.isNaN()) return null
+        return runCatching { fetch(context, lat, lon, PLACE) }
+            .onFailure { Log.i("Meteo", "Mesure Météo-France pour ${"%.3f".format(lat)}, ${"%.3f".format(lon)} impossible : ${it.message}") }
+            .getOrNull()
+    }
 
     fun lastError(context: Context): String? = prefs(context).getString("obsError", null)
 
@@ -53,7 +81,7 @@ object Observation {
         val lat = data.optDouble("lat", Double.NaN)
         val lon = data.optDouble("lon", Double.NaN)
         if (lat.isNaN() || lon.isNaN()) return data
-        val obs = runCatching { fetch(context, lat, lon) }
+        val obs = runCatching { fetch(context, lat, lon, MAIN) }
             .onFailure {
                 Log.w("Meteo", "Mesure Météo-France impossible : $it")
                 prefs(context).edit().putString("obsError", it.message ?: it.javaClass.simpleName).apply()
@@ -63,12 +91,15 @@ object Observation {
         return data
     }
 
-    private fun fetch(context: Context, lat: Double, lon: Double): JSONObject? {
+    private fun fetch(context: Context, lat: Double, lon: Double, slot: String): JSONObject? {
         val p = prefs(context)
-        val last = cached(context)
-        // Pas plus d'une mesure toutes les 6 minutes (rythme des mesures) pour le même endroit.
-        if (last != null && System.currentTimeMillis() - p.getLong("obsAt", 0) < MIN_INTERVAL_MS &&
-            LocalForecast.distanceKm(lat, lon, last.optDouble("forLat"), last.optDouble("forLon")) < 1.0) return last
+        // Pas plus d'une mesure toutes les 6 minutes (rythme des mesures) pour le même endroit,
+        // y compris si elle vient d'être relevée pour l'autre usage (widget ou appli au même endroit).
+        for (s in listOf(slot, if (slot == MAIN) PLACE else MAIN)) {
+            val last = cached(context, s) ?: continue
+            if (System.currentTimeMillis() - p.getLong("${s}At", 0) < MIN_INTERVAL_MS &&
+                LocalForecast.distanceKm(lat, lon, last.optDouble("forLat"), last.optDouble("forLon")) < 1.0) return last
+        }
         val list = stations(context)
         val candidates = list
             .map { it to LocalForecast.distanceKm(lat, lon, it.lat, it.lon) }
@@ -81,7 +112,7 @@ object Observation {
             val m = try {
                 latest(context, s.id, "infrahoraire-6m") ?: latest(context, s.id, "horaire")
             } catch (e: Exception) { error = e; break } ?: continue
-            return save(context, m, s, km, lat, lon)
+            return save(context, m, s, km, lat, lon, slot)
         }
         // 2. API « Paquet observations » (DPPaquetObs) : toutes les stations d'un département d'un coup.
         //    Une clé peut n'être abonnée qu'à l'une des deux API.
@@ -99,13 +130,13 @@ object Observation {
             }
             .filter { it.third <= MAX_KM }
             .minByOrNull { it.third }
-        if (best != null) return save(context, best.first, best.second, best.third, lat, lon)
+        if (best != null) return save(context, best.first, best.second, best.third, lat, lon, slot)
         error?.let { throw it }
         if (candidates.isEmpty() && records.isEmpty()) throw IllegalStateException("aucune station Météo-France à moins de ${MAX_KM.toInt()} km")
         throw IllegalStateException("aucune mesure récente des stations proches")
     }
 
-    private fun save(context: Context, m: JSONObject, s: Station, km: Double, lat: Double, lon: Double): JSONObject {
+    private fun save(context: Context, m: JSONObject, s: Station, km: Double, lat: Double, lon: Double, slot: String): JSONObject {
         val out = JSONObject()
             .put("t", Math.round((m.getDouble("t") - 273.15) * 10) / 10.0)
             .put("time", m.getString("validity_time"))
@@ -114,7 +145,10 @@ object Observation {
             .put("lat", s.lat).put("lon", s.lon)
             .put("forLat", lat).put("forLon", lon)
         Log.i("Meteo", "Mesure Météo-France : ${s.name} (${out.optDouble("km")} km) ${out.optDouble("t")}° à ${out.optString("time")}")
-        prefs(context).edit().putString("obs", out.toString()).putLong("obsAt", System.currentTimeMillis()).remove("obsError").apply()
+        val e = prefs(context).edit().putString(slot, out.toString()).putLong("${slot}At", System.currentTimeMillis())
+        // L'erreur affichée dans les réglages est celle du widget.
+        if (slot == MAIN) e.remove("obsError")
+        e.apply()
         return out
     }
 

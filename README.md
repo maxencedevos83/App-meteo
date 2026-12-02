@@ -47,6 +47,7 @@ L'onglet « Sources et fiabilité » de l'appli montre le poids réel de chaque 
   - **Isotherme 0 °C, limite pluie-neige, neige fraîche, neige au sol, vent et température à 1 500 et 3 000 m** sur 5 jours (Open-Meteo, Météo-France d'abord), affichés dans la carte « Bulletin montagne ».
   - **Prévision** : les modèles à maille fine (AROME 1,5 et 2,5 km, ICON-D2) pèsent davantage, les modèles globaux moins ; pluie ou neige est décidée heure par heure d'après la limite pluie-neige (celle du bulletin, sinon isotherme 0 °C − 300 m) et l'altitude du lieu.
   - **Sorties** : la balade devient une randonnée (vent sur les crêtes, brouillard, neige au sol, risque d'avalanche, verglas), et « Ski / raquettes » apparaît dès 20 cm de neige au sol. **Alertes** : risque d'avalanche marqué ou plus, plus de 10 cm de neige, tempête sur les crêtes.
+- **Villes favorites** : dans le choix du lieu, l'étoile à côté d'une ville trouvée l'ajoute aux favoris (l'étoile à côté du nom du lieu affiché aussi). Les favoris apparaissent en raccourcis sous le nom du lieu, avec « Ma position » et les lieux suivis : un appui suffit pour basculer. On les retire (✕) ou les remonte (↑) dans le choix du lieu ; ils restent sur le téléphone. Avec une clé Météo-France, l'appli Android demande aussi la température mesurée par la station la plus proche de la ville favorite (15 km au plus), comme pour le widget.
 - **Mer** : vagues, houle (hauteur, période, direction) et température de l'eau sur 6 jours.
 - **Vent par modèle** : tableau façon Windguru qui compare les modèles toutes les 3 h.
 
