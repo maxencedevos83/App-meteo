@@ -24,6 +24,19 @@ object Observation {
     private const val LIST_TTL_MS = 7 * 24 * 3_600_000L
     /** Une mesure plus vieille ne sert plus (le téléphone hors ligne, l'API muette…). */
     const val MAX_AGE_MS = 90 * 60_000L
+    /**
+     * Écart maximal (°C) entre la mesure et la prévision du lieu : au-delà, la station ne le représente pas
+     * (Bormes, dans un creux, mesurait 2,4° un soir où il faisait 8,4° au bord de l'eau au Lavandou).
+     * La station suivante est alors essayée.
+     */
+    const val MAX_GAP = 3.0
+
+    /**
+     * Stations qui ne représentent pas les lieux voisins, essayées en dernier : Bormes-les-Mimosas,
+     * dans un creux, est 3 à 6 °C plus froide la nuit que le bord de mer au Lavandou.
+     * La vérification de la prévision a aussi cessé de s'en servir (config.json, stations.only).
+     */
+    private val AVOID = setOf("83019002")
 
     // À défaut de liste des stations : Bormes-les-Mimosas, à 6,5 km du Lavandou.
     private val FALLBACK = Station("83019002", "Bormes Les Mimosas", 43.1508, 6.3417)
@@ -81,37 +94,52 @@ object Observation {
         val lat = data.optDouble("lat", Double.NaN)
         val lon = data.optDouble("lon", Double.NaN)
         if (lat.isNaN() || lon.isNaN()) return data
-        val obs = runCatching { fetch(context, lat, lon, MAIN) }
+        // Une mesure n'est gardée que si elle est plausible pour ce lieu (proche de sa prévision).
+        val check = { t: Double, time: String -> rejection(data, t, time) }
+        val obs = runCatching { fetch(context, lat, lon, MAIN, check) }
             .onFailure {
                 Log.w("Meteo", "Mesure Météo-France impossible : $it")
                 prefs(context).edit().putString("obsError", it.message ?: it.javaClass.simpleName).apply()
             }
-            .getOrNull() ?: cached(context)
+            .getOrNull() ?: cached(context)?.takeIf { check(it.optDouble("t"), it.optString("time")) == null }
         if (obs != null && LocalForecast.distanceKm(lat, lon, obs.optDouble("lat"), obs.optDouble("lon")) <= MAX_KM) data.put("obs", obs)
         return data
     }
 
-    private fun fetch(context: Context, lat: Double, lon: Double, slot: String): JSONObject? {
+    /** Null si la mesure convient au lieu de [data], sinon la raison (affichée dans les réglages). */
+    private fun rejection(data: JSONObject, t: Double, time: String): String? {
+        val ms = runCatching { java.time.Instant.parse(time).toEpochMilli() }.getOrNull() ?: return null
+        val forecast = MeteoData.forecastAt(data, ms) ?: return null
+        if (t.isNaN() || Math.abs(t - forecast) <= MAX_GAP) return null
+        return "${MeteoData.tenth(t)}° mesurés pour ${MeteoData.tenth(forecast)}° prévus"
+    }
+
+    private fun fetch(context: Context, lat: Double, lon: Double, slot: String, check: (Double, String) -> String? = { _, _ -> null }): JSONObject? {
         val p = prefs(context)
         // Pas plus d'une mesure toutes les 6 minutes (rythme des mesures) pour le même endroit,
         // y compris si elle vient d'être relevée pour l'autre usage (widget ou appli au même endroit).
         for (s in listOf(slot, if (slot == MAIN) PLACE else MAIN)) {
             val last = cached(context, s) ?: continue
             if (System.currentTimeMillis() - p.getLong("${s}At", 0) < MIN_INTERVAL_MS &&
-                LocalForecast.distanceKm(lat, lon, last.optDouble("forLat"), last.optDouble("forLon")) < 1.0) return last
+                LocalForecast.distanceKm(lat, lon, last.optDouble("forLat"), last.optDouble("forLon")) < 1.0 &&
+                check(last.optDouble("t"), last.optString("time")) == null) return last
         }
         val list = stations(context)
         val candidates = list
             .map { it to LocalForecast.distanceKm(lat, lon, it.lat, it.lon) }
             .filter { it.second <= MAX_KM }
-            .sortedBy { it.second }
+            .sortedWith(compareBy({ it.first.id in AVOID }, { it.second }))
             .take(3)
         // 1. API ciblée « Données d'observation » (DPObs) : station par station.
         var error: Throwable? = null
+        val rejected = mutableListOf<String>()
+        val celsius = { m: JSONObject -> Math.round((m.getDouble("t") - 273.15) * 10) / 10.0 }
         for ((s, km) in candidates) {
             val m = try {
                 latest(context, s.id, "infrahoraire-6m") ?: latest(context, s.id, "horaire")
             } catch (e: Exception) { error = e; break } ?: continue
+            val why = check(celsius(m), m.getString("validity_time"))
+            if (why != null) { rejected += "${s.name} : $why"; Log.i("Meteo", "Station écartée : ${s.name}, $why"); continue }
             return save(context, m, s, km, lat, lon, slot)
         }
         // 2. API « Paquet observations » (DPPaquetObs) : toutes les stations d'un département d'un coup.
@@ -129,8 +157,14 @@ object Observation {
                 Triple(m, st, LocalForecast.distanceKm(lat, lon, sLat, sLon))
             }
             .filter { it.third <= MAX_KM }
-            .minByOrNull { it.third }
+            .sortedWith(compareBy({ it.second.id in AVOID }, { it.third }))
+            .firstOrNull { (m, st) ->
+                val why = check(celsius(m), m.getString("validity_time"))
+                if (why != null) rejected += "${st.name} : $why"
+                why == null
+            }
         if (best != null) return save(context, best.first, best.second, best.third, lat, lon, slot)
+        if (rejected.isNotEmpty()) throw IllegalStateException("stations trop différentes du lieu, mesure ignorée (${rejected.distinct().joinToString(" ; ")})")
         error?.let { throw it }
         if (candidates.isEmpty() && records.isEmpty()) throw IllegalStateException("aucune station Météo-France à moins de ${MAX_KM.toInt()} km")
         throw IllegalStateException("aucune mesure récente des stations proches")

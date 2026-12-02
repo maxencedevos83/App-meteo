@@ -218,23 +218,11 @@ object MeteoData {
         val obsMs = runCatching { java.time.Instant.parse(obs.getString("time")).toEpochMilli() }.getOrNull() ?: return
         val measured = obs.optDouble("t").takeIf { !it.isNaN() } ?: return
         if (now - obsMs > Observation.MAX_AGE_MS || obsMs - now > 15 * 60_000) { out.remove("obs"); return }
-        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:00", java.util.Locale.ROOT)
-        val pts = (0 until chart.length()).mapNotNull { i ->
-            val h = chart.getJSONObject(i)
-            val ms = runCatching { fmt.parse(h.optString("t"))!!.time }.getOrNull() ?: return@mapNotNull null
-            Triple(h, ms, h.optDouble("temp").takeIf { !it.isNaN() })
-        }
-        // Température prévue à l'instant de la mesure (interpolée entre les deux heures qui l'encadrent).
-        val after = pts.indexOfFirst { it.second >= obsMs }
-        val forecast = when {
-            after < 0 -> return
-            after == 0 || pts[after].second == obsMs -> pts[after].third
-            else -> {
-                val (_, ma, ta) = pts[after - 1]; val (_, mb, tb) = pts[after]
-                if (ta == null || tb == null) null else ta + (tb - ta) * (obsMs - ma).toDouble() / (mb - ma)
-            }
-        } ?: return
-        val delta = (measured - forecast).coerceIn(-6.0, 6.0)
+        val pts = chartPoints(chart)
+        val forecast = forecastAt(pts, obsMs) ?: return
+        // Station trop différente de la prévision du lieu (creux froid, autre exposition…) : elle ne le représente pas.
+        if (Math.abs(measured - forecast) > Observation.MAX_GAP) { out.remove("obs"); return }
+        val delta = measured - forecast
         for ((h, ms, t) in pts) {
             val lead = (ms - obsMs) / 3_600_000.0
             val w = if (lead <= 0) 1.0 else (1 - lead / FADE_HOURS).coerceAtLeast(0.0)
@@ -245,6 +233,31 @@ object MeteoData {
         }
         obs.put("delta", Math.round(delta * 10) / 10.0)
     }
+
+    private fun chartPoints(chart: org.json.JSONArray): List<Triple<JSONObject, Long, Double?>> {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:00", java.util.Locale.ROOT)
+        return (0 until chart.length()).mapNotNull { i ->
+            val h = chart.getJSONObject(i)
+            val ms = runCatching { fmt.parse(h.optString("t"))!!.time }.getOrNull() ?: return@mapNotNull null
+            Triple(h, ms, h.optDouble("temp").takeIf { !it.isNaN() })
+        }
+    }
+
+    /** Température prévue à un instant (interpolée entre les deux heures qui l'encadrent), ou null. */
+    private fun forecastAt(pts: List<Triple<JSONObject, Long, Double?>>, ms: Long): Double? {
+        val after = pts.indexOfFirst { it.second >= ms }
+        return when {
+            after < 0 -> null
+            after == 0 || pts[after].second == ms -> pts[after].third
+            else -> {
+                val (_, ma, ta) = pts[after - 1]; val (_, mb, tb) = pts[after]
+                if (ta == null || tb == null) null else ta + (tb - ta) * (ms - ma).toDouble() / (mb - ma)
+            }
+        }
+    }
+
+    /** Température prévue par la prévision [d] (courbe "chart") à l'instant [ms], ou null. */
+    fun forecastAt(d: JSONObject, ms: Long): Double? = d.optJSONArray("chart")?.let { forecastAt(chartPoints(it), ms) }
 
     /** Température au dixième, virgule française : 14.3 → « 14,3 ». */
     fun tenth(t: Double?): String = t?.let { String.format(java.util.Locale.FRANCE, "%.1f", it) } ?: "–"

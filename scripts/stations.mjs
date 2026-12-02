@@ -67,7 +67,14 @@ export async function parseStationsCsv(lines, { lat, lon, radiusKm, maxStations,
     const key = localKey(utc, timeZone);
     (byHour[key] ||= []).push(r);
   }
-  return { stations: near, byHour };
+  // Pour comparer les stations entre elles (journal) : températures des dernières 24 h de chaque station proche.
+  const recent = {};
+  for (const r of rows) if (r.t != null) (recent[r.id] ||= []).push([r.stamp, r.t]);
+  const compare = [...stations.values()].filter((s) => s.km <= radiusKm && recent[s.id]).sort((a, b) => a.km - b.km).map((s) => ({
+    name: s.name, km: Math.round(s.km * 10) / 10, alt: s.alt, kept: keep.has(s.id),
+    last: recent[s.id].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(-24),
+  }));
+  return { stations: near, byHour, compare };
 }
 
 // Moyenne pondérée par l'inverse de la distance : la station la plus proche compte le plus.
@@ -91,22 +98,28 @@ export async function fetchStationObs(config, state, now = new Date()) {
   const dept = st.departement || '83';
   const cache = (state.mf ||= {});
   // Une fois toutes les 6 h suffit : le fichier source n'est mis à jour qu'une fois par jour.
-  if (cache.fetchedAt && now - Date.parse(cache.fetchedAt) < 6 * 3600000) return { obs: null, stations: cache.stations, skipped: true };
+  // … sauf si le choix des stations a changé : les observations des 12 derniers jours sont alors refaites.
+  const choice = JSON.stringify(st.only || null);
+  if (cache.fetchedAt && cache.choice === choice && now - Date.parse(cache.fetchedAt) < 6 * 3600000) return { obs: null, stations: cache.stations, skipped: true };
   const url = await findLatestFile(dept);
   const res = await fetch(url);
   if (!res.ok || !res.body) throw new Error(`Météo-France ${res.status}`);
   let stream = Readable.fromWeb(res.body);
   if (/\.gz($|\?)/.test(url)) stream = stream.pipe(createGunzip());
   const since = new Date(now - KEEP_DAYS * 86400000).toISOString().replace(/\D/g, '').slice(0, 10);
-  const { stations, byHour } = await parseStationsCsv(createInterface({ input: stream, crlfDelay: Infinity }), {
+  const { stations, byHour, compare } = await parseStationsCsv(createInterface({ input: stream, crlfDelay: Infinity }), {
     lat: config.latitude, lon: config.longitude, radiusKm: st.radiusKm ?? 20, maxStations: st.max ?? 4, since, timeZone: config.timezone, only: st.only,
   });
+  for (const c of compare || []) {
+    console.log(`Station ${c.name} (${c.km} km, ${c.alt ?? '?'} m${c.kept ? ', retenue' : ''}) : ` + c.last.map(([st, t]) => `${st.slice(6, 8)}/${st.slice(8, 10)}h ${t}`).join(' · ') + ' (UTC)');
+  }
   const obs = {};
   for (const [key, records] of Object.entries(byHour)) {
     const o = aggregateHour(records, stations);
     if (Object.keys(o).length) obs[key] = o;
   }
   cache.fetchedAt = now.toISOString();
+  cache.choice = choice;
   cache.stations = stations.map((s) => ({ name: s.name, km: Math.round(s.km * 10) / 10, alt: s.alt }));
   return { obs, stations: cache.stations, url };
 }
