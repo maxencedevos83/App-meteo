@@ -207,6 +207,8 @@ test('mesure de la station : courbe recalée, écart effacé en 6 h', () => {
   assert.equal(applyObservation(fc, obs, new Date('2026-12-01T15:00:00Z')), fc);
   assert.equal(applyObservation(fc, { ...obs, lat: 43.5 }, now), fc);
   assert.equal(applyObservation(fc, null, now), fc);
+  // Station dans un creux froid : 2,4° mesurés pour ~8° prévus → ignorée, la prévision reste.
+  assert.equal(applyObservation(fc, { ...obs, t: 13.06 - 3.5 }, now), fc);
 });
 
 test('correction jour/nuit : nuits trop chaudes refroidies, combinaison brute privilégiée', () => {

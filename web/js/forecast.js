@@ -138,6 +138,7 @@ export function freshen(fc, now = new Date()) {
 export const OBS_MAX_AGE_MIN = 90;
 const OBS_MAX_KM = 15;
 const OBS_FADE_H = 6;
+export const OBS_MAX_GAP = 3; // °C, comme Observation.MAX_GAP côté Android
 const km = (a, b) => {
   const R = 6371, rad = Math.PI / 180;
   const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
@@ -160,7 +161,9 @@ export function applyObservation(fc, obs, now = new Date()) {
     forecast = a.temp + (b.temp - a.temp) * (hoursBetween(a.time, key) / hoursBetween(a.time, b.time));
   }
   if (forecast == null) return fc;
-  const delta = Math.max(-6, Math.min(6, obs.t - forecast));
+  // Station trop différente de la prévision du lieu (creux froid, autre exposition…) : elle ne le représente pas.
+  if (Math.abs(obs.t - forecast) > OBS_MAX_GAP) return fc;
+  const delta = obs.t - forecast;
   const hours = fc.hours.map((h) => {
     const lead = hoursBetween(key, h.time);
     const w = lead <= 0 ? 1 : Math.max(0, 1 - lead / OBS_FADE_H);
