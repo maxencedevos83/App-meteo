@@ -14,7 +14,8 @@
     "radiusKm": 20,
     "max": 4,
     "only": [
-      "ILE DU LEVANT"
+      "ILE DU LEVANT",
+      "HYERES"
     ]
   },
   "shoreFacing": 150,
