@@ -98,7 +98,9 @@ export async function fetchStationObs(config, state, now = new Date()) {
   const dept = st.departement || '83';
   const cache = (state.mf ||= {});
   // Une fois toutes les 6 h suffit : le fichier source n'est mis à jour qu'une fois par jour.
-  if (cache.fetchedAt && now - Date.parse(cache.fetchedAt) < 6 * 3600000) return { obs: null, stations: cache.stations, skipped: true };
+  // … sauf si le choix des stations a changé : les observations des 12 derniers jours sont alors refaites.
+  const choice = JSON.stringify(st.only || null);
+  if (cache.fetchedAt && cache.choice === choice && now - Date.parse(cache.fetchedAt) < 6 * 3600000) return { obs: null, stations: cache.stations, skipped: true };
   const url = await findLatestFile(dept);
   const res = await fetch(url);
   if (!res.ok || !res.body) throw new Error(`Météo-France ${res.status}`);
@@ -117,6 +119,7 @@ export async function fetchStationObs(config, state, now = new Date()) {
     if (Object.keys(o).length) obs[key] = o;
   }
   cache.fetchedAt = now.toISOString();
+  cache.choice = choice;
   cache.stations = stations.map((s) => ({ name: s.name, km: Math.round(s.km * 10) / 10, alt: s.alt }));
   return { obs, stations: cache.stations, url };
 }

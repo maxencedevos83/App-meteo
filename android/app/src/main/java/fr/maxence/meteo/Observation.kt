@@ -31,6 +31,13 @@ object Observation {
      */
     const val MAX_GAP = 3.0
 
+    /**
+     * Stations qui ne représentent pas les lieux voisins, essayées en dernier : Bormes-les-Mimosas,
+     * dans un creux, est 3 à 6 °C plus froide la nuit que le bord de mer au Lavandou.
+     * La vérification de la prévision a aussi cessé de s'en servir (config.json, stations.only).
+     */
+    private val AVOID = setOf("83019002")
+
     // À défaut de liste des stations : Bormes-les-Mimosas, à 6,5 km du Lavandou.
     private val FALLBACK = Station("83019002", "Bormes Les Mimosas", 43.1508, 6.3417)
 
@@ -121,7 +128,7 @@ object Observation {
         val candidates = list
             .map { it to LocalForecast.distanceKm(lat, lon, it.lat, it.lon) }
             .filter { it.second <= MAX_KM }
-            .sortedBy { it.second }
+            .sortedWith(compareBy({ it.first.id in AVOID }, { it.second }))
             .take(3)
         // 1. API ciblée « Données d'observation » (DPObs) : station par station.
         var error: Throwable? = null
@@ -150,7 +157,7 @@ object Observation {
                 Triple(m, st, LocalForecast.distanceKm(lat, lon, sLat, sLon))
             }
             .filter { it.third <= MAX_KM }
-            .sortedBy { it.third }
+            .sortedWith(compareBy({ it.second.id in AVOID }, { it.third }))
             .firstOrNull { (m, st) ->
                 val why = check(celsius(m), m.getString("validity_time"))
                 if (why != null) rejected += "${st.name} : $why"
