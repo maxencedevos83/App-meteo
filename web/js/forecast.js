@@ -136,7 +136,7 @@ export function freshen(fc, now = new Date()) {
 // la courbe est recalée sur la température mesurée, écart complet jusqu'à l'heure de la mesure,
 // puis effacé linéairement en 6 h. Même règle que MeteoData.correct côté widget.
 export const OBS_MAX_AGE_MIN = 90;
-const OBS_MAX_KM = 15;
+const OBS_MAX_KM = 20;
 const OBS_FADE_H = 6;
 export const OBS_MAX_GAP = 3; // °C, comme Observation.MAX_GAP côté Android
 const km = (a, b) => {
