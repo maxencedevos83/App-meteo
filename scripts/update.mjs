@@ -121,7 +121,7 @@ async function run(config, outDir, stateDir) {
   console.log(`Correction jour/nuit (°C retranchés, 0h→23h) : ${diurnal.all.map((x) => x ?? '·').join(' ')}`);
   if (wg) fc.windguru = { spotId: wg.spotId, spotName: wg.spotName, models: wg.sources.length };
   fc.vigilance = vigilance;
-  fc.alerts = buildAlerts(fc, { gustKn: config.alerts?.gustKn ?? 30, sessionMin: config.alerts?.sessionMin ?? 75, vigilance: vigilance || [] });
+  fc.alerts = buildAlerts(fc, { gustKn: config.alerts?.gustKn ?? 30, vigilance: vigilance || [] });
   const widget = buildWidget(fc);
 
   await mkdir(outDir, { recursive: true });

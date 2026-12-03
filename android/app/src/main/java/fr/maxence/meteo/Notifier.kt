@@ -27,7 +27,6 @@ object Notifier {
         Triple("orage", "Orages", true),
         Triple("vent", "Vent violent", true),
         Triple("pluie", "Pluie (dans l'heure et dans les 6 h)", true),
-        Triple("session", "Bons créneaux de sortie en bateau", true),
     )
 
     class Alert(val id: String, val type: String, val level: Int, val title: String, val text: String)
@@ -75,6 +74,8 @@ object Notifier {
                 // Recalculé ici avec le seuil du téléphone quand la prévision le permet.
                 "vent" -> if (!hasTimes) out.add(alert)
                 "pluie" -> publishedRain = alert
+                // Plus de notification pour les créneaux de sortie (bateau), même dans une ancienne prévision.
+                "session" -> {}
                 else -> out.add(alert)
             }
         }
