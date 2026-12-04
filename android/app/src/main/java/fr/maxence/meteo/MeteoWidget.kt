@@ -306,7 +306,7 @@ class MeteoWidget : AppWidgetProvider() {
             val parts = mutableListOf<String>()
             if (sessions != null) for (i in 0 until sessions.length()) {
                 val s = sessions.getJSONObject(i)
-                if (s.optString("id") == "balade") continue
+                if (s.optString("id") == "balade" || s.optString("id") == "bateau") continue
                 parts.add("${s.optString("emoji")} ${s.optString("when")}")
             }
             if (parts.isNotEmpty()) {

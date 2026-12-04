@@ -40,14 +40,14 @@ test('meilleurs créneaux : heures de jour consécutives', () => {
   assert.deepEqual([w[0].start, w[0].end, w[0].hours], ['2026-10-26T09:00', '2026-10-26T11:00', 3]);
 });
 
-test('alertes : pluie dans l\'heure, coup de vent, vigilance, créneau', () => {
+test('alertes : pluie dans l\'heure, coup de vent, vigilance, sans créneau de sortie', () => {
   const hours = Array.from({ length: 24 }, (_, i) => H({ time: new Date(Date.parse('2026-10-26T10:00:00Z') + i * 3600000).toISOString().slice(0, 16), gust: i === 3 ? 38 : i < 5 ? 20 : 8, wind: i < 5 ? 18 : 5 }));
   const fc = { now: '2026-10-26T10:05', hours, rain: { text: 'Pluie vers 10h30', slots: [{ time: '2026-10-26T10:00', precip: 0 }, { time: '2026-10-26T10:15', precip: 0 }, { time: '2026-10-26T10:30', precip: 0.5 }] } };
   fc.activities = buildActivities(hours, [], 150, true);
   const alerts = buildAlerts(fc, { gustKn: 30, vigilance: [{ type: 'Vent', level: 3, color: 'orange', onset: '2026-10-26T08:00:00+00:00', headline: 'Vent violent' }] });
   const types = alerts.map((a) => a.type);
   assert.deepEqual(types.slice(0, 3), ['vigilance', 'pluie', 'vent']);
-  assert.ok(types.includes('session'));
+  assert.ok(!types.includes('session')); // pas de bandeau pour la sortie bateau
   assert.equal(alerts.find((a) => a.type === 'pluie').title, 'Pluie vers 10h30');
   assert.ok(alerts.find((a) => a.type === 'vent').title.includes('70 km/h'));
   assert.equal(dayWord('2026-10-27T09:00', '2026-10-26T10:05'), 'demain');

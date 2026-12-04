@@ -15,8 +15,8 @@ export function dayWord(time, nowKey) {
   return FR_DAYS[new Date(d + 'T12:00:00Z').getUTCDay()];
 }
 
-// opts : { gustKn, vigilance: [...], sessionMin }
-export function buildAlerts(fc, { gustKn = 30, vigilance = [], sessionMin = 75 } = {}) {
+// opts : { gustKn, vigilance: [...] }
+export function buildAlerts(fc, { gustKn = 30, vigilance = [] } = {}) {
   const alerts = [];
   const now = fc.now;
 
@@ -45,12 +45,7 @@ export function buildAlerts(fc, { gustKn = 30, vigilance = [], sessionMin = 75 }
     alerts.push({ id: `vent-${windy[0].time.slice(0, 10)}-${gustKn}`, type: 'vent', level: peak.gust >= gustKn + 10 ? 3 : 2, title: `Coup de vent : rafales ${kn2kmh(peak.gust)} km/h`, text: `Dès ${hhmm(windy[0].time)}, maximum vers ${hhmm(peak.time)} (vent moyen ${kn2kmh(peak.wind)} km/h)` });
   }
 
-  // Bons créneaux de sortie aujourd'hui et demain.
-  for (const a of fc.activities || []) {
-    if (a.id !== 'bateau') continue; // notification seulement pour la sortie bateau
-    const w = a.windows.find((x) => x.score >= sessionMin && ['aujourd\'hui', 'demain'].includes(dayWord(x.start, now)) && x.end >= now.slice(0, 13) + ':00');
-    if (w) alerts.push({ id: `session-${a.id}-${w.start}`, type: 'session', level: 0, title: `${a.emoji} ${a.label} : bon créneau ${dayWord(w.start, now)}`, text: `${hhmm(w.start)} à ${+w.end.slice(11, 13) + 1}h · ${kn2kmh(w.wind)} km/h ${w.dir} (raf. ${kn2kmh(w.gust)})` });
-  }
+  // Pas de bandeau ni de notification pour les sorties (bateau…) : elles restent dans leur carte.
   // Jamais deux fois la même alerte à l'écran (ex. vigilance publiée sur deux périodes).
   const seen = new Set();
   return alerts.filter((a) => { const k = `${a.title}|${a.text}`; if (seen.has(k)) return false; seen.add(k); return true; });
